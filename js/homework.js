@@ -5,7 +5,8 @@
 //  - a.dueDate : date de rendu (AAAA-MM-JJ, la même que la « Date » de l'évaluation) ;
 //  - a.brief   : { text, remind: ['j7', 'j0'], remindHour: '08:00', docsInReminders } ;
 //  - a.docs    : documents de travail [{ id, name, type, size, blob }] (synchronisés à part, voir sync.js) ;
-//  - a.handout : envoi aux élèves { recipients: [id élève], subject, body, sentAt, count, mode } ;
+//  - a.handout : envoi aux élèves { recipients: [id élève], subject, body, sentAt, count, mode, calendar } ;
+//    calendar false : pas d'événement d'agenda (.ics + lien Google Agenda) dans le mail aux élèves ;
 //    mode 'individual' : un mail par élève (« Bonjour {prenom} », son groupe et les consignes de son groupe),
 //    sinon un seul mail avec les élèves en copie cachée ;
 //  - a.brief.groupText : consignes propres à chaque groupe { [id du groupe]: texte } (travail de groupe) ;
@@ -15,7 +16,7 @@
 import * as db from './db.js';
 import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
-import { attachTextTools, toHtml } from './richtext.js';
+import { attachTextTools, toHtml, toPlain } from './richtext.js';
 import { esc, $, $$, modal, toast, pickFiles, attachDictation, studentName, download, confirmBox, fmtDate, busy } from './util.js';
 
 const MAX_MB = 24; // limite Gmail : 25 Mo par mail, encodage compris
@@ -202,7 +203,7 @@ async function individualMails(a) {
   const attachments = await docsAttachments(a.docs || []);
   return list.map(s => {
     const v = studentVars(a, s, students);
-    return { sid: s.id, who: studentName(s), to: s.email.trim(), subject: fillStudent(a.handout.subject, v), body: fillStudent(a.handout.body, v), attachments };
+    return withCalendar(a, { sid: s.id, who: studentName(s), to: s.email.trim(), subject: fillStudent(a.handout.subject, v), body: fillStudent(a.handout.body, v), attachments });
   });
 }
 // Tous les mails d'un envoi : plusieurs pour l'envoi individuel du devoir, sinon un seul
@@ -232,9 +233,11 @@ async function sendEach(clientId, mails, done = [], onStep = () => {}) {
 async function buildMail(a, kind, at, settings) {
   const bcc = await recipientsBcc(a);
   if (!bcc) throw Object.assign(new Error('aucun destinataire avec une adresse e-mail'), { final: true });
-  if (kind === 'send') return { bcc, subject: a.handout.subject, body: a.handout.body, attachments: await docsAttachments(a.docs || []) };
+  if (kind === 'send') return withCalendar(a, { bcc, subject: a.handout.subject, body: a.handout.body, attachments: await docsAttachments(a.docs || []) });
   const r = reminderMail(a, kind, at, settings);
-  return { bcc, subject: r.subject, body: r.body, attachments: await docsAttachments(r.docs) };
+  const mail = { bcc, subject: r.subject, body: r.body, attachments: await docsAttachments(r.docs) };
+  // contrôle sans annonce : l'événement d'agenda arrive avec les rappels
+  return isExam(a) && !a.handout.sentAt ? withCalendar(a, mail) : mail;
 }
 
 async function logMailing(a, at) {
@@ -405,6 +408,114 @@ sched.registerSource({
   },
 });
 
+// ---------- Agenda : événement .ics (avec les rappels en alarmes) et lien Google Agenda ----------
+const ymdCompact = ymd => ymd.replace(/-/g, '');
+const nextDay = ymd => {
+  const d = new Date(ymd + 'T12:00:00');
+  d.setDate(d.getDate() + 1);
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+};
+const calTitle = a => `${isExam(a) ? 'Contrôle' : a.kind === 'oral' ? 'Oral' : 'À rendre'} : ${a.title}`;
+const calText = a => {
+  const b = briefOf(a);
+  return [b.text ? `${isExam(a) ? 'À réviser' : 'Consignes'} :\n${toPlain(b.text)}` : '', (a.docs || []).length ? `Documents : ${a.docs.map(d => d.name).join(', ')}` : ''].filter(Boolean).join('\n\n');
+};
+export const calFileName = a =>
+  (calTitle(a).replace(/[\\/:*?"<>|]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'devoir') + '.ics';
+const icsEsc = s => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+// lignes de 75 octets max (norme iCalendar), sans couper un caractère accentué
+function icsFold(line) {
+  const enc = new TextEncoder();
+  const out = [];
+  let cur = '';
+  let n = 0;
+  for (const ch of line) {
+    const len = enc.encode(ch).length;
+    if (n + len > (out.length ? 74 : 75)) {
+      out.push(cur);
+      cur = '';
+      n = 0;
+    }
+    cur += ch;
+    n += len;
+  }
+  out.push(cur);
+  return out.join('\r\n ');
+}
+// Durée iCalendar signée, ex. -P6DT16H (rappel 1 semaine avant à 8 h, pour un événement à la journée)
+function icsDuration(min) {
+  const sign = min < 0 ? '-' : '';
+  let m = Math.abs(min);
+  const d = Math.floor(m / 1440);
+  m -= d * 1440;
+  const h = Math.floor(m / 60);
+  m -= h * 60;
+  const t = (h ? h + 'H' : '') + (m ? m + 'M' : '');
+  return `${sign}P${d ? d + 'D' : ''}${t ? 'T' + t : d ? '' : 'T0M'}`;
+}
+// Fichier .ics : événement sur la journée de rendu, une alarme par rappel choisi (même jour et même heure que les mails)
+export function calendarIcs(a) {
+  const b = briefOf(a);
+  const [h, m] = (b.remindHour || '08:00').split(':').map(Number);
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+  const alarms = b.remind
+    .map(k => REMINDERS.find(r => r.kind === k))
+    .filter(Boolean)
+    .flatMap(r => ['BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${icsEsc(`Rappel : ${calTitle(a)}`)}`, `TRIGGER:${icsDuration(-r.days * 1440 + (h || 0) * 60 + (m || 0))}`, 'END:VALARM']);
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//IziNote//Devoirs//FR',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    'BEGIN:VEVENT',
+    `UID:izinote-${a.id}@izinote`,
+    `DTSTAMP:${stamp}`,
+    `DTSTART;VALUE=DATE:${ymdCompact(a.dueDate)}`,
+    `DTEND;VALUE=DATE:${nextDay(a.dueDate)}`,
+    `SUMMARY:${icsEsc(calTitle(a))}`,
+    ...(calText(a) ? [`DESCRIPTION:${icsEsc(calText(a))}`] : []),
+    'TRANSP:TRANSPARENT',
+    ...alarms,
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ];
+  return lines.map(icsFold).join('\r\n') + '\r\n';
+}
+// Lien « Ajouter à Google Agenda » (Google y met ses propres notifications par défaut)
+export function googleCalendarUrl(a) {
+  const p = new URLSearchParams({ action: 'TEMPLATE', text: calTitle(a), dates: `${ymdCompact(a.dueDate)}/${nextDay(a.dueDate)}` });
+  const det = calText(a);
+  if (det) p.set('details', det.slice(0, 1200));
+  return 'https://calendar.google.com/calendar/render?' + p.toString();
+}
+const wantsCalendar = a => !!a.dueDate && a.handout?.calendar !== false;
+const calAttachment = a => ({ name: calFileName(a), type: 'text/calendar', bytes: new TextEncoder().encode(calendarIcs(a)) });
+const calLine = a =>
+  `📅 Pour ajouter ${isExam(a) ? 'le contrôle' : a.kind === 'oral' ? 'l’oral' : 'la date de rendu'} et ses rappels à votre agenda, ouvrez la pièce jointe « ${calFileName(a)} » (iPhone, Outlook…) ou, avec Google Agenda, ce lien :\n${googleCalendarUrl(a)}`;
+// Ajoute l'événement d'agenda (pièce jointe + phrase avec le lien) à un mail aux élèves
+function withCalendar(a, mail) {
+  if (!wantsCalendar(a)) return mail;
+  return { ...mail, body: `${mail.body.trimEnd()}\n\n${calLine(a)}`, attachments: [...(mail.attachments || []), calAttachment(a)] };
+}
+
+// Fenêtre « Ajouter à mon agenda » pour l'enseignant
+export async function calendarDialog(a) {
+  if (!a.dueDate) return toast('Choisissez d’abord la date.', 'error');
+  const b = briefOf(a);
+  await modal({
+    title: `Ajouter à mon agenda – ${a.title}`,
+    body: `<p><b>${esc(calTitle(a))}</b><br><span class="muted">${esc(longDate(a.dueDate))}${b.remind.length ? ` · rappels ${esc(b.remind.map(k => remLabel(a, k)).join(' et '))}, à ${esc(hourLabel(b.remindHour))}` : ''}</span></p>
+      <div class="row wrap"><button type="button" class="btn primary" id="calIcs">📥 Télécharger le fichier agenda (.ics)</button>
+      <a class="btn" id="calGoogle" href="${esc(googleCalendarUrl(a))}" target="_blank" rel="noopener">Ouvrir dans Google Agenda</a></div>
+      <p class="muted small">Le fichier .ics s’ouvre avec le Calendrier de l’iPad/iPhone, Outlook ou Google Agenda (import) : il contient la date et les rappels choisis. Avec le lien Google Agenda, ce sont vos notifications habituelles qui s’appliquent.</p>`,
+    actions: [{ label: 'Fermer', value: null }],
+    onOpen: w => {
+      $('#calIcs', w).onclick = () => download(new Blob([calendarIcs(a)], { type: 'text/calendar;charset=utf-8' }), calFileName(a));
+    },
+  });
+}
+
 // ---------- Affichage sur la page de l'évaluation ----------
 const mailLine = a => m => `<li><b>${mailLabel(a, m.kind)}</b> ${mailTag(m)}</li>`;
 function mailTag(m) {
@@ -435,7 +546,7 @@ export function homeworkSection(a) {
   const remindTxt = b.remind.length ? `Rappels : ${b.remind.map(k => remLabel(a, k)).join(' et ')}, à ${hourLabel(b.remindHour)}` : 'Pas de rappel';
   return `<div class="hw-box">
     <div class="hw-head"><div><b>${exam ? '📝 ' + (a.dueDate ? 'Contrôle le ' + esc(longDate(a.dueDate)) : 'Date du contrôle à choisir') : '📌 ' + (a.dueDate ? 'À rendre le ' + esc(longDate(a.dueDate)) : 'Date de rendu à choisir')}</b><small class="muted">${esc(remindTxt)}</small></div>
-      <div class="row wrap"><button class="btn small" id="hwEdit">✎ Modifier</button>${
+      <div class="row wrap"><button class="btn small" id="hwEdit">✎ Modifier</button>${a.dueDate ? '<button class="btn small" id="hwCal" title="Ajouter la date et les rappels à mon agenda">📅 Mon agenda</button>' : ''}${
         exam
           ? `<button class="btn small ${h ? '' : 'primary'}" id="hwSend">🔔 ${h ? 'Reprogrammer les rappels' : 'Programmer les rappels'}</button>`
           : `<button class="btn small ${h && h.sentAt ? '' : 'primary'}" id="hwSend">✉ ${h && h.sentAt ? 'Renvoyer' : 'Envoyer aux élèves'}</button>`
@@ -455,6 +566,8 @@ export function bindHomework(a, students, refresh) {
   if (edit) edit.onclick = () => editBrief(a, students, refresh);
   const send = $('#hwSend');
   if (send) send.onclick = () => sendDialog(a, students, refresh);
+  const cal = $('#hwCal');
+  if (cal) cal.onclick = () => calendarDialog(a);
   $$('[data-doc]').forEach(b => {
     b.onclick = () => {
       const d = a.docs.find(x => x.id === b.dataset.doc);
@@ -625,6 +738,7 @@ export async function sendDialog(a, students, refresh) {
           ? `<div class="file-chips">${docs.map(d => `<span class="chip file-chip">📄 ${esc(d.name)} <small>${sizeLabel(d.size || 0)}</small></span>`).join('')}</div>`
           : '<span class="muted small">Aucun document de travail (ajoutez-en avec « ✎ Modifier »).</span>'
       }</div>
+      <label class="check"><input type="checkbox" id="hsCal" ${a.handout?.calendar === false ? '' : 'checked'}> 📅 Permettre aux élèves d’ajouter ${exam ? 'le contrôle' : a.kind === 'oral' ? 'l’oral' : 'la date de rendu'} et les rappels à leur agenda <small class="muted">(fichier agenda joint au mail${exam ? ' d’annonce, ou au rappel s’il n’y a pas d’annonce' : ''} et lien Google Agenda ajouté à la fin du message)</small></label>
       <div class="field"><span>Destinataires <small class="muted" id="hsCount"></small></span>
         <div class="row wrap"><button type="button" class="linkbtn" id="hsAll">tout cocher</button> · <button type="button" class="linkbtn" id="hsNone">tout décocher</button></div>
         <div class="send-list">${withMail
@@ -723,6 +837,7 @@ export async function sendDialog(a, students, refresh) {
           const prevSent = a.handout?.sentAt || null;
           a.handout = { recipients: ids, subject, body, sentAt: null, count: ids.length };
           if (!exam && modeOf() === 'individual') a.handout.mode = 'individual';
+          if (!$('#hsCal', w).checked) a.handout.calendar = false;
           let failed = [];
           if (later) {
             await planMails(a, settings, { sendAt: when });
