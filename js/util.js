@@ -455,13 +455,24 @@ export const levelOf = (grid, evaluation, id) => (grid && grid.levelScale ? LEVE
 // Commentaire écrit sur un critère (evaluation._cc = { [id du critère]: texte })
 const ccOf = (evaluation, id) => ((evaluation && evaluation._cc && evaluation._cc[id]) || '').trim();
 
+// Évaluation écrite décomposée en parties (grid.split) : la note finale est la somme des parties
+// (comportement par défaut d'une grille en points) ou leur moyenne (grid.combine === 'moyenne').
+// Moyenne : chaque partie est ramenée sur la même échelle, puis on fait la moyenne. La note finale est
+// sur grid.scaleTo si elle est fixée, sinon sur le barème commun des parties (ou sur 20 s'ils diffèrent).
+export const isAverage = grid => !!(grid && grid.mode === 'note' && grid.combine === 'moyenne' && grid.criteria && grid.criteria.length > 1);
+export function averageTop(grid) {
+  if (+grid.scaleTo > 0) return +grid.scaleTo;
+  const maxes = [...new Set(grid.criteria.map(c => +c.max || 0))];
+  return maxes.length === 1 && maxes[0] > 0 ? maxes[0] : 20;
+}
+
 export function computeResult(grid, evaluation = {}) {
   const mark = markOf(evaluation);
   if (mark === 'absent') return { complete: true, short: 'Absent', lines: [], totalLine: 'Absent : pas de note pour cette évaluation.', mark };
   if (mark === 'missing') {
     if (grid && grid.mode === 'note' && grid.criteria && grid.criteria.length) {
-      const max = grid.criteria.reduce((t, c) => t + (+c.max || 0), 0);
-      const top = grid.scaleTo || max;
+      const max = isAverage(grid) ? averageTop(grid) : grid.criteria.reduce((t, c) => t + (+c.max || 0), 0);
+      const top = isAverage(grid) ? max : grid.scaleTo || max;
       return { complete: true, total: 0, max, scaled: grid.scaleTo ? 0 : null, short: `0/${fmtNum(top)}`, lines: [], totalLine: `Devoir non rendu : 0 / ${fmtNum(top)}`, mark };
     }
     return { complete: true, short: 'Non rendu', lines: [], totalLine: 'Devoir non rendu.', mark };
@@ -490,7 +501,15 @@ export function computeResult(grid, evaluation = {}) {
         lines.push({ label: c.label, value: (v == null ? '–' : `${fmtNum(v)} / ${fmtNum(c.max)}`) + (lv ? ` (${lv.title})` : ''), sub: !!(sub && sec.part), comment: ccOf(evaluation, c.id) });
       }
     }
-    let scaled = grid.scaleTo && max ? (total / max) * grid.scaleTo : null;
+    const avg = isAverage(grid);
+    if (avg) {
+      // moyenne des parties notées, chacune ramenée sur la note finale
+      const top = averageTop(grid);
+      const filled = grid.criteria.filter(c => evaluation[c.id] != null && +c.max > 0);
+      total = filled.length ? Math.round((filled.reduce((t, c) => t + evaluation[c.id] / +c.max, 0) / filled.length) * top * 100) / 100 : 0;
+      max = top;
+    }
+    let scaled = !avg && grid.scaleTo && max ? (total / max) * grid.scaleTo : null;
     // Malus (ex. « Excès d'IA : −1 ») : retirés de la note finale (sur 20 si la note est ramenée sur 20).
     const malus = appliedMalus(grid, evaluation);
     const minus = malus.reduce((t, m) => t + (+m.pts || 0), 0);
@@ -510,8 +529,9 @@ export function computeResult(grid, evaluation = {}) {
     const short = scaled != null ? `${fmtNum(scaled)}/${grid.scaleTo}` : `${fmtNum(total)}/${fmtNum(max)}`;
     const extras = [minus ? `malus − ${fmtNum(minus)}` : '', part ? `bonus ${part > 0 ? '+' : '−'} ${fmtNum(Math.abs(part))}` : ''].filter(Boolean).join(', ');
     const detail = extras ? `${fmtNum(rawTotal)} / ${fmtNum(max)} points, ${extras}` : `${fmtNum(total)} / ${fmtNum(max)} points`;
-    const totalLine =
-      scaled != null && (max !== grid.scaleTo || extras)
+    const totalLine = avg
+      ? `Note : ${fmtNum(total)} / ${fmtNum(max)} (moyenne des ${grid.criteria.length} parties${extras ? ', ' + extras : ''})`
+      : scaled != null && (max !== grid.scaleTo || extras)
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo} (${detail})`
         : scaled != null
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo}`

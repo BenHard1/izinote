@@ -567,9 +567,19 @@ button.file-chip { cursor: pointer; font: inherit; border: none; }
 .gl-row.gl-unsure { background: var(--warn-soft); }
 .gl-banner { margin-top: 10px; }
 .gl-unread { margin: 4px 0 0; padding-left: 18px; }
+/* évaluation décomposée en parties : une case par partie + note finale */
+.gl-parts { display: flex; gap: 8px; flex-wrap: wrap; }
+.gl-split .gl-in { width: 116px; }
+.gl-split .gl-note { width: 70px; }
+.gl-split .gl-mark, .gl-mark-sp { width: 110px; flex: none; }
+.gl-total { width: 72px; text-align: center; white-space: nowrap; }
+.gl-total.partial { color: var(--muted); font-weight: 600; }
+.gl-head { position: sticky; top: 0; z-index: 1; background: var(--surface-2); font-size: 0.85rem; font-weight: 700; color: var(--muted); padding-top: 6px; padding-bottom: 6px; }
+.gl-head .gl-in { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (max-width: 520px) {
   .gl-row { flex-wrap: wrap; }
   .gl-name { flex-basis: 100%; }
+  .gl-head { display: none; }
 }
 
 /* Envoi individuel des consignes */

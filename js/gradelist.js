@@ -6,9 +6,11 @@
 // l'évaluation écrite en cours. La note saisie est la valeur de ce critère.
 import * as db from './db.js';
 import { readLines } from './gridimport.js';
-import { esc, $, $$, modal, toast, pickFiles, studentName, normalize, fmtNum, parseNum, busy, markOf } from './util.js';
+import { esc, $, $$, modal, toast, pickFiles, studentName, normalize, fmtNum, parseNum, busy, markOf, computeResult, isAverage } from './util.js';
 
-export const canListGrades = a => !!(a.grid && a.grid.mode === 'note' && a.grid.criteria && a.grid.criteria.length === 1) && a.kind !== 'groupe';
+// Évaluation écrite décomposée en parties (Partie 1, Partie 2… : une note par partie, puis somme ou moyenne)
+export const isSplit = a => !!(a.grid && a.grid.split && a.grid.mode === 'note' && a.grid.criteria && a.grid.criteria.length > 1 && !(a.grid.parts || []).length);
+export const canListGrades = a => !!(a.grid && a.grid.mode === 'note' && a.grid.criteria && (a.grid.criteria.length === 1 || isSplit(a))) && a.kind !== 'groupe';
 
 // ---------- Lecture d'une liste (texte reconnu) ----------
 // Distance d'édition (pour tolérer les petites erreurs de lecture : « Dupond » / « Dupont »)
@@ -103,31 +105,38 @@ export function matchLines(lines, students, max) {
 
 // ---------- Fenêtre « Saisir les notes » ----------
 export async function gradeListDialog(a, students, copies) {
-  const crit = a.grid.criteria[0];
-  const max = +crit.max || 20;
+  const crits = a.grid.criteria;
+  const split = crits.length > 1;
+  const max = +crits[0].max || 20;
+  const maxOf = c => +c.max || 20;
   const copyOf = sid => copies.find(c => c.studentId === sid);
   const initial = sid => {
     const c = copyOf(sid);
     const ev = (c && c.evaluation) || {};
-    return { value: ev[crit.id] != null ? fmtNum(ev[crit.id]) : '', mark: markOf(ev) || '' };
+    return { values: Object.fromEntries(crits.map(cr => [cr.id, ev[cr.id] != null ? fmtNum(ev[cr.id]) : ''])), mark: markOf(ev) || '' };
   };
+  const input = (s, cr, v) =>
+    `<span class="gl-in"><input class="input gl-note" data-c="${cr.id}" type="text" inputmode="decimal" autocomplete="off" value="${esc(v.values[cr.id])}" ${v.mark ? 'disabled' : ''} ${split ? `placeholder="–" title="${esc(cr.label)}"` : ''} aria-label="${split ? esc(cr.label) + ' – ' : 'Note de '}${esc(studentName(s))}"><small>/ ${fmtNum(maxOf(cr))}</small></span>`;
   const row = s => {
     const v = initial(s.id);
     return `<div class="gl-row" data-sid="${s.id}">
       <span class="gl-name">${esc(studentName(s))}<small class="gl-hint"></small></span>
-      <span class="gl-in"><input class="input gl-note" type="text" inputmode="decimal" autocomplete="off" value="${esc(v.value)}" ${v.mark ? 'disabled' : ''} aria-label="Note de ${esc(studentName(s))}"><small>/ ${fmtNum(max)}</small></span>
+      ${split ? `<span class="gl-parts">${crits.map(cr => input(s, cr, v)).join('')}</span><b class="gl-total" title="Note finale"></b>` : input(s, crits[0], v)}
       <select class="input gl-mark" aria-label="Statut"><option value="">—</option><option value="absent" ${v.mark === 'absent' ? 'selected' : ''}>Absent</option><option value="missing" ${v.mark === 'missing' ? 'selected' : ''}>Non rendu</option></select>
     </div>`;
   };
+  const head = split
+    ? `<div class="gl-row gl-head"><span class="gl-name"></span><span class="gl-parts">${crits.map(cr => `<span class="gl-in" title="${esc(cr.label)}">${esc(cr.label)}</span>`).join('')}</span><b class="gl-total">${isAverage(a.grid) ? 'Moyenne' : 'Total'}</b><span class="gl-mark-sp"></span></div>`
+    : '';
   let rows = null;
   const ok = await modal({
     title: `Notes – ${a.title}`,
     wide: true,
     body: `
-      <p class="muted small">Tapez la note de chaque élève (Entrée passe à l’élève suivant). Laissez vide pour un élève pas encore noté.</p>
-      <div class="row wrap"><button type="button" class="btn" id="glCam">📸 Photographier une liste</button><button type="button" class="btn ghost" id="glFile">Importer une photo ou un PDF</button></div>
+      <p class="muted small">${split ? `Tapez la note de chaque partie (Entrée passe à la case suivante) : la note finale est la ${isAverage(a.grid) ? 'moyenne' : 'somme'} des parties.` : 'Tapez la note de chaque élève (Entrée passe à l’élève suivant).'} Laissez vide pour un élève pas encore noté.</p>
+      ${split ? '' : '<div class="row wrap"><button type="button" class="btn" id="glCam">📸 Photographier une liste</button><button type="button" class="btn ghost" id="glFile">Importer une photo ou un PDF</button></div>'}
       <div id="glOcr"></div>
-      <div class="gl-list">${students.map(row).join('') || '<p class="muted" style="padding:14px">Aucun élève dans cette classe.</p>'}</div>
+      <div class="gl-list${split ? ' gl-split' : ''}">${students.length ? head + students.map(row).join('') : '<p class="muted" style="padding:14px">Aucun élève dans cette classe.</p>'}</div>
       <p class="muted small" id="glCount"></p>`,
     actions: [
       { label: 'Annuler', value: null },
@@ -135,15 +144,34 @@ export async function gradeListDialog(a, students, copies) {
     ],
     onOpen: w => {
       const count = () => {
-        const n = $$('.gl-row', w).filter(r => $('.gl-note', r).value.trim() || $('.gl-mark', r).value).length;
+        const n = $$('.gl-row[data-sid]', w).filter(r => $$('.gl-note', r).some(i => i.value.trim()) || $('.gl-mark', r).value).length;
         $('#glCount', w).textContent = `${n} / ${students.length} élève${students.length > 1 ? 's' : ''} noté${n > 1 ? 's' : ''}`;
       };
-      const check = r => {
-        const inp = $('.gl-note', r);
-        const t = inp.value.trim();
-        const v = t ? parseNum(t) : null;
-        inp.classList.toggle('bad', !!t && (!/^\d+(?:[.,]\d+)?$/.test(t) || v == null || v < 0 || v > max));
+      // note finale calculée en direct (évaluation décomposée en parties)
+      const total = r => {
+        const t = $('.gl-total', r);
+        if (!t) return;
+        const mark = $('.gl-mark', r).value;
+        const ev = mark ? { _mark: mark } : {};
+        let any = false;
+        for (const i of $$('.gl-note', r)) {
+          const v = i.value.trim() ? parseNum(i.value.trim()) : null;
+          if (v != null && !i.classList.contains('bad')) (ev[i.dataset.c] = v), (any = true);
+        }
+        const res = mark || any ? computeResult(a.grid, ev) : null;
+        t.textContent = res ? res.short : '';
+        t.classList.toggle('partial', !!res && !res.complete);
       };
+      const check = r => {
+        for (const inp of $$('.gl-note', r)) {
+          const t = inp.value.trim();
+          const v = t ? parseNum(t) : null;
+          const cr = crits.find(c => c.id === inp.dataset.c) || crits[0];
+          inp.classList.toggle('bad', !!t && (!/^\d+(?:[.,]\d+)?$/.test(t) || v == null || v < 0 || v > maxOf(cr)));
+        }
+        total(r);
+      };
+      $$('.gl-row[data-sid]', w).forEach(total);
       count();
       w.addEventListener('input', e => {
         const r = e.target.closest('.gl-row');
@@ -156,10 +184,12 @@ export async function gradeListDialog(a, students, copies) {
       w.addEventListener('change', e => {
         if (!e.target.matches('.gl-mark')) return;
         const r = e.target.closest('.gl-row');
-        const inp = $('.gl-note', r);
-        inp.disabled = !!e.target.value;
-        if (e.target.value) inp.value = '';
-        inp.classList.remove('bad');
+        for (const inp of $$('.gl-note', r)) {
+          inp.disabled = !!e.target.value;
+          if (e.target.value) inp.value = '';
+          inp.classList.remove('bad');
+        }
+        total(r);
         count();
       });
       // Entrée : élève suivant
@@ -209,17 +239,18 @@ export async function gradeListDialog(a, students, copies) {
         const firstOcr = $('.gl-row.gl-unsure, .gl-row.gl-ocr', w);
         if (firstOcr) firstOcr.scrollIntoView({ block: 'nearest' });
       };
-      $('#glCam', w).onclick = () => fromPhoto(true);
-      $('#glFile', w).onclick = () => fromPhoto(false);
+      if ($('#glCam', w)) $('#glCam', w).onclick = () => fromPhoto(true);
+      if ($('#glFile', w)) $('#glFile', w).onclick = () => fromPhoto(false);
     },
     validate: (v, w) => {
       const bad = $$('.gl-note.bad', w);
       if (bad.length) {
         bad[0].focus();
-        toast(`Note invalide : elle doit être entre 0 et ${fmtNum(max)}.`, 'error');
+        const cr = crits.find(c => c.id === bad[0].dataset.c) || crits[0];
+        toast(`Note invalide : elle doit être entre 0 et ${fmtNum(maxOf(cr))}${split ? ` (${cr.label})` : ''}.`, 'error');
         return false;
       }
-      rows = $$('.gl-row', w).map(r => ({ sid: r.dataset.sid, text: $('.gl-note', r).value.trim(), mark: $('.gl-mark', r).value }));
+      rows = $$('.gl-row[data-sid]', w).map(r => ({ sid: r.dataset.sid, texts: Object.fromEntries($$('.gl-note', r).map(i => [i.dataset.c, i.value.trim()])), mark: $('.gl-mark', r).value }));
       return true;
     },
   });
@@ -228,35 +259,41 @@ export async function gradeListDialog(a, students, copies) {
 
 // Enregistre les notes de la fenêtre (appelé par la page de l'évaluation)
 export async function openGradeList(a, students, copies, refresh) {
-  const crit = a.grid.criteria[0];
+  const crits = a.grid.criteria;
   const rows = await gradeListDialog(a, students, copies);
   if (!rows) return;
   let n = 0;
   const now = Date.now();
+  const snap = c => JSON.stringify([crits.map(cr => c.evaluation[cr.id] ?? null), c.evaluation._mark || null, c.status]);
   for (const r of rows) {
     const old = copies.find(c => c.studentId === r.sid);
     const c = old || { assignmentId: a.id, studentId: r.sid, annotations: {}, evaluation: {}, comment: '', status: 'todo' };
     c.evaluation = c.evaluation || {};
-    const before = JSON.stringify([c.evaluation[crit.id], c.evaluation._mark || null, c.status]);
+    const before = snap(c);
+    const filled = crits.filter(cr => r.texts[cr.id]);
     if (r.mark) {
       c.evaluation._mark = r.mark;
-      delete c.evaluation[crit.id];
+      for (const cr of crits) delete c.evaluation[cr.id];
       if (c.status !== 'done') (c.status = 'done'), (c.correctedAt = now), (c.markedDone = true);
-    } else if (r.text) {
-      c.evaluation[crit.id] = Math.round(parseNum(r.text) * 100) / 100;
+    } else if (filled.length) {
+      for (const cr of crits) {
+        if (r.texts[cr.id]) c.evaluation[cr.id] = Math.round(parseNum(r.texts[cr.id]) * 100) / 100;
+        else delete c.evaluation[cr.id];
+      }
       delete c.evaluation._mark;
       delete c.markedDone;
-      if (c.status !== 'done') (c.status = 'done'), (c.correctedAt = now);
+      if (filled.length === crits.length) {
+        if (c.status !== 'done') (c.status = 'done'), (c.correctedAt = now);
+      } else c.status = 'todo'; // toutes les parties ne sont pas encore notées
     } else {
-      // case vidée : l'élève n'est plus noté
-      if (c.evaluation[crit.id] == null && !c.evaluation._mark) continue;
-      delete c.evaluation[crit.id];
+      // cases vidées : l'élève n'est plus noté
+      if (!crits.some(cr => c.evaluation[cr.id] != null) && !c.evaluation._mark) continue;
+      for (const cr of crits) delete c.evaluation[cr.id];
       delete c.evaluation._mark;
       delete c.markedDone;
       c.status = 'todo';
     }
-    if (!old && !r.mark && !r.text) continue;
-    if (JSON.stringify([c.evaluation[crit.id], c.evaluation._mark || null, c.status]) === before && old) continue;
+    if (old && snap(c) === before) continue;
     await db.put('copies', c);
     n++;
   }

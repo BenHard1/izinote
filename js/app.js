@@ -3,7 +3,7 @@ import {
   esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName,
   computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
-  busy, gridSections,
+  busy, gridSections, isAverage, averageTop,
 } from './util.js';
 import { mountEditor } from './editor.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -11,7 +11,7 @@ import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
 import { distributeDialog, mailingsSection } from './distribute.js';
 import * as hw from './homework.js';
-import { canListGrades, openGradeList } from './gradelist.js';
+import { canListGrades, openGradeList, isSplit } from './gradelist.js';
 import { wheelDialog } from './wheel.js';
 import { openTimer } from './timer.js';
 import { toPlain } from './richtext.js';
@@ -626,6 +626,143 @@ async function studentView(id, semParam) {
 }
 
 // copie commencée (annotations, critères ou commentaire) mais pas encore terminée
+// ---------- Évaluation écrite décomposée en parties ----------
+// Uniquement pour l'évaluation écrite à note directe : la note unique est remplacée par une note par
+// partie (Partie 1 /10, Partie 2 /10…) et la note finale est leur somme ou leur moyenne.
+const canSplitParts = a => a.kind === 'controle' && !!a.grid && a.grid.mode === 'note' && !(a.grid.parts || []).length && (a.grid.criteria.length === 1 || isSplit(a));
+
+async function partsDialog(a, copies) {
+  const grid = a.grid;
+  const split = isSplit(a);
+  let parts = split
+    ? grid.criteria.map(c => ({ id: c.id, label: c.label, max: c.max }))
+    : [
+        { id: grid.criteria[0].id, label: 'Partie 1', max: +grid.criteria[0].max || 20 },
+        { id: db.uid(), label: 'Partie 2', max: +grid.criteria[0].max || 20 },
+      ];
+  let combine = grid.combine === 'moyenne' ? 'moyenne' : 'somme';
+  let scale = split ? grid.scaleTo ?? '' : '';
+  const graded = copies.filter(c => c.evaluation && grid.criteria.some(cr => c.evaluation[cr.id] != null)).length;
+  const ok = await modal({
+    title: 'Décomposer le devoir en parties',
+    wide: true,
+    body: `<p class="muted small">Une note par partie pour chaque élève (ex. Partie 1 sur 10, Partie 2 sur 10). IziNote calcule la note finale.</p>
+      ${!split && graded ? `<div class="banner warn small">${graded} élève${graded > 1 ? 's ont' : ' a'} déjà une note : elle devient la note de la Partie 1, à compléter avec les autres parties.</div>` : ''}
+      <div id="ptRows"></div>
+      <button type="button" class="btn small" id="ptAdd">+ Partie</button>
+      <h3 style="margin-top:16px">Note finale</h3>
+      <div class="seg" id="ptComb"><button type="button" data-v="somme">Somme des parties</button><button type="button" data-v="moyenne">Moyenne des parties</button></div>
+      <label class="field inline"><span id="ptScaleLbl"></span><input class="input num" id="ptScale" inputmode="numeric" placeholder="(auto)"></label>
+      <p class="muted small" id="ptPreview"></p>
+      ${split ? '<p class="small"><button type="button" class="btn ghost small" id="ptUndo">Revenir à une note unique</button></p>' : ''}`,
+    actions: [
+      { label: 'Annuler', value: null },
+      { label: 'Enregistrer', value: 'save', cls: 'primary' },
+    ],
+    onOpen: w => {
+      const read = () => {
+        parts = $$('.pt-row', w).map((r, i) => ({ id: parts[i].id, label: $('[data-l]', r).value, max: $('[data-m]', r).value }));
+        scale = $('#ptScale', w).value.trim();
+      };
+      const preview = () => {
+        const maxes = parts.map(p => parseNum(String(p.max)) || 0);
+        const sum = maxes.reduce((t, m) => t + m, 0);
+        const sc = parseNum(String(scale));
+        $('#ptScaleLbl', w).textContent = combine === 'moyenne' ? 'Note finale sur' : 'Ramener la note sur';
+        $('#ptScale', w).placeholder = combine === 'moyenne' ? `(${fmtNum(new Set(maxes).size === 1 && maxes[0] ? maxes[0] : 20)})` : '(non)';
+        $('#ptPreview', w).textContent =
+          combine === 'moyenne'
+            ? `Note finale = moyenne des ${parts.length} parties, sur ${fmtNum(sc > 0 ? sc : new Set(maxes).size === 1 && maxes[0] ? maxes[0] : 20)}${new Set(maxes).size > 1 ? ' (chaque partie est d’abord ramenée sur cette échelle)' : ''}.`
+            : `Note finale = ${parts.map(p => p.label || '…').join(' + ')}, sur ${fmtNum(sum)}${sc > 0 && sc !== sum ? `, ramenée sur ${fmtNum(sc)}` : ''}.`;
+        $$('#ptComb button', w).forEach(b => b.classList.toggle('on', b.dataset.v === combine));
+      };
+      const draw = () => {
+        $('#ptRows', w).innerHTML = parts
+          .map(
+            (p, i) => `<div class="pt-row row" style="gap:8px;margin-bottom:8px;align-items:center">
+            <input class="input" data-l value="${esc(p.label)}" placeholder="Partie ${i + 1}" aria-label="Nom de la partie ${i + 1}" style="flex:1;min-width:0">
+            <span class="muted">sur</span><input class="input num" data-m inputmode="decimal" value="${esc(fmtNum(p.max))}" aria-label="Points de la partie ${i + 1}" style="width:70px">
+            <button type="button" class="icon-btn" data-del="${i}" title="Supprimer cette partie" ${parts.length <= 2 ? 'disabled' : ''}>🗑</button></div>`
+          )
+          .join('');
+        $('#ptScale', w).value = scale;
+        preview();
+      };
+      draw();
+      w.addEventListener('input', () => (read(), preview()));
+      w.addEventListener('click', e => {
+        const del = e.target.closest('[data-del]');
+        if (del && parts.length > 2) {
+          read();
+          parts.splice(+del.dataset.del, 1);
+          draw();
+        }
+        const cb = e.target.closest('#ptComb button');
+        if (cb) {
+          read();
+          combine = cb.dataset.v;
+          preview();
+        }
+      });
+      $('#ptAdd', w).onclick = () => {
+        read();
+        parts.push({ id: db.uid(), label: `Partie ${parts.length + 1}`, max: parts[parts.length - 1].max });
+        draw();
+        $$('.pt-row [data-l]', w).pop().focus();
+      };
+      if ($('#ptUndo', w))
+        $('#ptUndo', w).onclick = () => {
+          parts = parts.slice(0, 1);
+          w.dataset.undo = '1';
+          $('.modal-actions .btn.primary', w).click();
+        };
+    },
+    validate: (v, w) => {
+      if (w.dataset.undo) return true;
+      parts = $$('.pt-row', w).map((r, i) => ({ id: parts[i].id, label: $('[data-l]', r).value.trim() || `Partie ${i + 1}`, max: parseNum($('[data-m]', r).value) }));
+      const bad = parts.findIndex(p => !(p.max > 0));
+      if (bad >= 0) {
+        toast(`Indiquez sur combien de points est notée la ${parts[bad].label}.`, 'error');
+        return false;
+      }
+      const sc = $('#ptScale', w).value.trim();
+      if (sc && !(parseNum(sc) > 0)) {
+        toast('La note finale doit être un nombre positif.', 'error');
+        return false;
+      }
+      scale = sc ? parseNum(sc) : null;
+      return true;
+    },
+  });
+  if (ok !== 'save') return;
+  const removed = grid.criteria.filter(c => !parts.some(p => p.id === c.id)).map(c => c.id);
+  const lost = copies.filter(c => c.evaluation && removed.some(id => c.evaluation[id] != null)).length;
+  if (lost && !(await confirmBox('Supprimer des parties', `${lost} élève${lost > 1 ? 's ont' : ' a'} déjà une note dans ${removed.length > 1 ? 'les parties supprimées' : 'la partie supprimée'} : ${lost > 1 ? 'ces notes ne compteront plus' : 'cette note ne comptera plus'}. Continuer ?`, 'Continuer', true))) return;
+  if (parts.length === 1) {
+    // retour à une note unique
+    grid.criteria = [{ id: parts[0].id, label: 'Note', max: +parts[0].max || 20 }];
+    delete grid.split;
+    delete grid.combine;
+    grid.scaleTo = null;
+  } else {
+    grid.criteria = parts.map(p => ({ id: p.id, label: p.label, max: p.max }));
+    grid.split = true;
+    if (combine === 'moyenne') grid.combine = 'moyenne';
+    else delete grid.combine;
+    grid.scaleTo = scale;
+  }
+  await db.put('assignments', a);
+  // fiches déjà validées : une note qui n'a plus toutes ses parties repasse « à noter »
+  for (const c of copies) {
+    if (c.status !== 'done' || !c.evaluation || c.evaluation._mark) continue;
+    if (grid.criteria.every(cr => c.evaluation[cr.id] != null)) continue;
+    c.status = 'todo';
+    await db.put('copies', c);
+  }
+  toast(parts.length === 1 ? 'Note unique rétablie ✓' : `Devoir en ${parts.length} parties ✓`, 'success');
+  router();
+}
+
 function inProgress(c) {
   if (!c || c.status === 'done') return false;
   const ev = c.evaluation || {};
@@ -690,7 +827,7 @@ async function assignmentView(id) {
     <div class="summary">
       <div class="sum-box"><b>${done}/${students.length}</b><span>${isOral || isGroup || isExam ? 'évalués' : 'corrigées'}</span></div>
       <div class="sum-box"><b>${sent}</b><span>envoyées</span></div>
-      <div class="sum-box grow"><span>Grille : ${grid.criteria.length ? `${grid.mode === 'note' ? 'notation' + (grid.scaleTo ? ' sur ' + grid.scaleTo : '') : 'acquis / non acquis'}, ${grid.criteria.length} critère${grid.criteria.length > 1 ? 's' : ''}` : '<span class="warn">à créer</span>'}</span>
+      <div class="sum-box grow"><span>${isSplit(a) ? `Note en ${grid.criteria.length} parties (${grid.criteria.map(c => `${esc(c.label)} /${fmtNum(c.max)}`).join(', ')}) : ${isAverage(grid) ? `moyenne sur ${fmtNum(averageTop(grid))}` : `somme${grid.scaleTo ? ' ramenée sur ' + grid.scaleTo : ''}`}` : `Grille : ${grid.criteria.length ? `${grid.mode === 'note' ? 'notation' + (grid.scaleTo ? ' sur ' + grid.scaleTo : '') : 'acquis / non acquis'}, ${grid.criteria.length} critère${grid.criteria.length > 1 ? 's' : ''}` : '<span class="warn">à créer</span>'}`}</span>
         <a class="btn small" href="#/grille/devoir/${id}">${grid.criteria.length ? 'Modifier la grille' : 'Créer la grille'}</a></div>
     </div>
 
@@ -701,6 +838,7 @@ async function assignmentView(id) {
 
     <div class="row wrap actions-bar">
       ${canListGrades(a) ? `<button class="btn ${isExam ? 'primary' : ''}" id="gradeList">📝 Saisir les notes en liste</button>` : ''}
+      ${canSplitParts(a) ? `<button class="btn" id="splitParts">✂ ${isSplit(a) ? `Parties du devoir (${grid.criteria.length})` : 'Décomposer en parties'}</button>` : ''}
       ${isOral || isGroup ? `<button class="btn" id="wheel">🎡 Roue du hasard (ordre de passage)</button><button class="btn" id="timer">⏱ Chronomètre</button>` : ''}
       ${isOral || isGroup ? '' : `<button class="btn" id="import">📄 Importer des copies (PDF${isExam ? ', facultatif' : ''})</button>`}
       <button class="btn ${isExam ? '' : 'primary'}" id="send" ${done ? '' : 'disabled'}>✉ Envoyer ${isExam ? 'les notes (facultatif)' : isOral || isGroup ? 'les résultats' : 'les corrections'}</button>
@@ -744,6 +882,7 @@ async function assignmentView(id) {
   if ($('#wheel')) $('#wheel').onclick = () => wheelDialog(a, students, () => router());
   if ($('#timer')) $('#timer').onclick = () => openTimer();
   if ($('#gradeList')) $('#gradeList').onclick = () => openGradeList(a, students, copies, () => router());
+  if ($('#splitParts')) $('#splitParts').onclick = () => partsDialog(a, copies);
   $$('[data-up]').forEach(b => (b.onclick = () => uploadFor(a, students.find(s => s.id === b.dataset.up), copyOf(b.dataset.up))));
   $('#send').onclick = () => sendDialog(a, cls, students, copies);
   $('#dlAll').onclick = () => downloadAll(a, cls, students, copies);
