@@ -11,6 +11,7 @@ import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
 import { distributeDialog, mailingsSection } from './distribute.js';
 import * as hw from './homework.js';
+import * as depot from './depot.js';
 import { canListGrades, openGradeList, isSplit } from './gradelist.js';
 import { wheelDialog } from './wheel.js';
 import { openTimer } from './timer.js';
@@ -833,6 +834,7 @@ async function assignmentView(id) {
 
     ${a.closedAt ? `<div class="banner warn row wrap" style="justify-content:space-between">🗄 Évaluation clôturée le ${esc(fmtDate(a.closedAt))} : elle est dans les archives de la classe.<button class="btn small" id="reopen">Rouvrir</button></div>` : ''}
     ${hw.homeworkSection(a)}
+    ${depot.depotSection(a)}
 
     ${allDone && sent < students.length ? `<div class="banner success">✓ Toute la classe est évaluée.${isExam ? ' Les notes sont enregistrées (l’envoi par mail est facultatif).' : ' Vous pouvez envoyer les résultats.'}</div>` : ''}
 
@@ -878,6 +880,12 @@ async function assignmentView(id) {
     <div class="list">${students.map(studentRow).join('') || `<p class="muted" style="padding:14px">Aucun étudiant dans cette classe. <a href="#/classe/${cls.id}">Ajoutez-les ici.</a></p>`}</div></div>`;
 
   hw.bindHomework(a, students, () => router());
+  depot.bindDepot(a, {
+    students,
+    refresh: () => router(),
+    // copies déposées : ajoutées à la suite de la copie de l'élève (ses annotations sont gardées)
+    attach: async (sid, files) => attachPdf(copyOf(sid) || (await getOrCreateCopy(a.id, sid)), files, true),
+  });
   if ($('#import')) $('#import').onclick = () => bulkImport(a, students, copies);
   if ($('#wheel')) $('#wheel').onclick = () => wheelDialog(a, students, () => router());
   if ($('#timer')) $('#timer').onclick = () => openTimer();
@@ -2134,8 +2142,8 @@ async function settingsView() {
       </ol>
       <label class="field"><span>URL du relais</span><input class="input" id="relayUrl" value="${esc(s.relayUrl || '')}" placeholder="https://script.google.com/macros/s/…/exec" autocapitalize="off" spellcheck="false"></label>
       <div class="row wrap"><button class="btn" id="relayTest">Tester le relais</button></div>
-      <p class="muted small">Le relais garde les mails programmés dans votre Google Drive (dossier « IziNote – envois programmés ») et vérifie toutes les 5 minutes s’il y a des mails à envoyer. Un compte Gmail gratuit peut envoyer environ 100 mails par jour avec ce relais.</p>
-      <p class="muted small">Relais installé avant les rappels de devoirs ? Recopiez le code ci-dessus dans script.google.com, enregistrez, puis <b>relancez la fonction installer</b> (▶ Exécuter, et acceptez les autorisations si Google les redemande), et enfin « Déployer › Gérer les déploiements › ✎ Modifier › Version : Nouvelle version › Déployer » (l’URL ne change pas).</p>
+      <p class="muted small">Le relais garde les mails programmés dans votre Google Drive (dossier « IziNote – envois programmés »), range les copies déposées par les élèves (dossier « IziNote – dépôts ») et vérifie toutes les 5 minutes s’il y a des mails à envoyer. Un compte Gmail gratuit peut envoyer environ 100 mails par jour avec ce relais.</p>
+      <p class="muted small">Relais installé avant l’espace de dépôt des copies (ou avant les rappels de devoirs) ? Recopiez le code ci-dessus dans script.google.com, enregistrez, puis <b>relancez la fonction installer</b> (▶ Exécuter, et acceptez les autorisations si Google les redemande), et enfin « Déployer › Gérer les déploiements › ✎ Modifier › Version : Nouvelle version › Déployer » (l’URL ne change pas).</p>
       <p class="muted small">Message « Relais Google injoignable » ? Vérifiez dans cet ordre : 1) dans script.google.com, relancez <b>installer</b> et acceptez les autorisations ; 2) dans « Gérer les déploiements », l’accès est bien <b>Tout le monde</b> (pas « Tout utilisateur disposant d’un compte Google ») et la version est la dernière ; 3) l’URL collée ici est celle de l’application Web, finissant par <code>/exec</code> (pas <code>/dev</code>, ni l’adresse de l’éditeur).</p>
     </section>
 

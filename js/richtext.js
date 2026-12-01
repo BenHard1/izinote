@@ -72,10 +72,12 @@ export function toPlain(text) {
     .join('\n');
 }
 
+// adresses web cliquables (ex. lien de dépôt des copies dans les mails)
+const linkify = h => h.replace(/https?:\/\/[^\s<>"]+?(?=[.,;:!?)»]*(?:\s|$))/g, u => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
 const runsHtml = rs =>
   rs
     .map(r => {
-      let h = esc(r.t);
+      let h = linkify(esc(r.t));
       if (r.u) h = `<u>${h}</u>`;
       if (r.i) h = `<i>${h}</i>`;
       if (r.b) h = `<b>${h}</b>`;

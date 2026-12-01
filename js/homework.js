@@ -16,6 +16,7 @@
 import * as db from './db.js';
 import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
+import * as depot from './depot.js';
 import { attachTextTools, toHtml, toPlain } from './richtext.js';
 import { esc, $, $$, modal, toast, pickFiles, attachDictation, studentName, download, confirmBox, fmtDate, busy } from './util.js';
 
@@ -206,8 +207,36 @@ async function individualMails(a) {
     return withCalendar(a, { sid: s.id, who: studentName(s), to: s.email.trim(), subject: fillStudent(a.handout.subject, v), body: fillStudent(a.handout.body, v), attachments });
   });
 }
+// Espace de dépôt ouvert : un mail par élève, avec son lien de dépôt personnel. Les rappels ne partent
+// qu'aux élèves qui n'ont pas encore déposé (le relais revérifie au moment d'envoyer, grâce à « depot »).
+async function depotMails(a, kind, at, settings) {
+  const ids = a.handout?.recipients || [];
+  const students = await db.by('students', 'classId', a.classId);
+  const list = students.filter(s => ids.includes(s.id) && s.email);
+  if (!list.length) throw Object.assign(new Error('aucun destinataire avec une adresse e-mail'), { final: true });
+  if (!sched.hasRelay(settings)) throw Object.assign(new Error('l’espace de dépôt demande le relais Google (Réglages)'), { final: true });
+  await depot.syncSpace(a, students, settings); // élèves ajoutés depuis : leur lien est créé
+  const done = kind === 'send' ? new Set() : await depot.depositedIds(a, settings);
+  const r = kind === 'send' ? null : reminderMail(a, kind, at, settings);
+  const attachments = await docsAttachments(kind === 'send' ? a.docs || [] : r.docs);
+  return list
+    .filter(s => !done.has(s.id))
+    .map(s => {
+      const v = studentVars(a, s, students);
+      const line = depot.depotMailLine(a, settings, s.id);
+      if (kind === 'send') {
+        const body = isIndividual(a) ? fillStudent(a.handout.body, v) : a.handout.body;
+        const subject = isIndividual(a) ? fillStudent(a.handout.subject, v) : a.handout.subject;
+        return withCalendar(a, { sid: s.id, who: studentName(s), to: s.email.trim(), subject, body: `${body.trimEnd()}\n\n${line}`, attachments });
+      }
+      const body = r.body.replace(/^Bonjour à tous,/, `Bonjour ${v.prenom},`).replace('\n\nSi vous l’avez déjà rendu, ne tenez pas compte de ce message.', '');
+      return { sid: s.id, who: studentName(s), to: s.email.trim(), subject: r.subject, body: `${body.trimEnd()}\n\n${line}`, attachments, depot: { id: a.depot.id, t: a.depot.tokens[s.id] } };
+    });
+}
+
 // Tous les mails d'un envoi : plusieurs pour l'envoi individuel du devoir, sinon un seul
 async function buildMails(a, kind, at, settings) {
+  if (depot.hasDepot(a) && !isExam(a)) return depotMails(a, kind, at, settings);
   if (kind === 'send' && isIndividual(a)) return individualMails(a);
   return [await buildMail(a, kind, at, settings)];
 }
@@ -292,6 +321,13 @@ export async function planMails(a, settings, { sendAt = null } = {}) {
       const parts = [];
       try {
         const mails = await buildMails(a, p.kind, p.sendAt, settings);
+        if (!mails.length) {
+          // espace de dépôt : tous les élèves ont déjà déposé, le rappel est inutile
+          m.skipped = true;
+          m.allIn = true;
+          a.mails.push(m);
+          continue;
+        }
         if (mails.length === 1 && !mails[0].sid) await sched.relayScheduleMail(settings, { id: m.id, sendAt: m.sendAt, ...mails[0] });
         else
           for (const [i, { sid, who, ...mail }] of mails.entries()) {
@@ -522,7 +558,7 @@ function mailTag(m) {
   const when = sched.fmtDateTime(m.sentAt || m.sendAt);
   let st;
   if (m.sentAt) st = `<span class="tag sent">✓ envoyé ${esc(sched.fmtDateTime(m.sentAt))}</span>`;
-  else if (m.skipped) st = `<span class="tag">non envoyé (date dépassée)</span>`;
+  else if (m.skipped) st = `<span class="tag">${m.allIn ? 'inutile : tout le monde a déposé' : 'non envoyé (date dépassée)'}</span>`;
   else if (m.error) st = `<span class="tag err" title="${esc(m.error)}">échec : ${esc(m.error)}</span>`;
   else st = `<span class="tag sched">⏰ ${esc(when)}</span><small class="muted"> ${m.via === 'relay' ? '· par le relais Google' : '· depuis IziNote'}</small>`;
   return st;
@@ -666,6 +702,11 @@ export async function editBrief(a, students, refresh) {
   if (!ok) return;
   // les fichiers choisis deviennent des Blob simples (stockables dans IndexedDB)
   a.docs = docs.map(d => ({ ...d, blob: d.blob instanceof File ? new Blob([d.blob], { type: d.type }) : d.blob }));
+  if (a.depot) {
+    // date de rendu affichée sur la page de dépôt
+    const st = await db.getSettings();
+    if (sched.hasRelay(st)) await depot.syncSpace(a, students, st).catch(e => console.warn(e));
+  }
   if (a.handout) {
     const b2 = busy('Mise à jour des rappels…');
     try {
@@ -721,8 +762,9 @@ export async function sendDialog(a, students, refresh) {
           : `<div class="field"><span>Mode d’envoi</span>
         <label class="check"><input type="radio" name="hsMode" value="group" ${indivFirst ? '' : 'checked'}> Un seul mail à tous, élèves en copie cachée</label>
         <label class="check"><input type="radio" name="hsMode" value="individual" ${indivFirst ? 'checked' : ''}> Un mail individuel à chaque élève${a.kind === 'groupe' ? ', avec son groupe et les consignes de son groupe' : ' (« Bonjour Léa, »)'}</label>
-        <small class="muted">Les rappels partent ensuite aux mêmes élèves, en un seul mail en copie cachée.</small></div>`
+        <small class="muted">${depot.hasDepot(a) ? '' : 'Les rappels partent ensuite aux mêmes élèves, en un seul mail en copie cachée.'}</small></div>`
       }
+      ${depot.hasDepot(a) && !exam ? '<p class="banner info">📥 <b>Espace de dépôt ouvert</b> : chaque élève reçoit son propre mail, avec son lien de dépôt personnel ajouté à la fin du message. Les rappels ne partent qu’aux élèves qui n’ont pas encore déposé.</p>' : ''}
       ${exam ? `<label class="check"><input type="checkbox" id="hsNow"> ✉ Envoyer aussi une annonce maintenant</label>` : ''}
       <div id="hsAnn" ${exam ? 'hidden' : ''}>
       <label class="field"><span>Objet</span><input class="input" id="hsSubject" value="${esc(a.handout?.subject || defaultSubject(a))}"></label>

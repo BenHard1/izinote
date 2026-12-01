@@ -54,10 +54,11 @@ export const fmtDateTime = ts =>
   new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 // ---------- Relais Google Apps Script ----------
+let relayVersion = null;
 const hasRelay = st => !!(st.relayUrl && st.relaySecret);
 export { hasRelay };
 
-async function relayCall(st, payload) {
+export async function relayCall(st, payload) {
   // Corps en text/plain : pas de requête préalable CORS, ce qu'Apps Script ne sait pas gérer.
   let res;
   try {
@@ -80,7 +81,11 @@ async function relayCall(st, payload) {
   return data;
 }
 
-export const relayTest = st => relayCall(st, { action: 'ping' });
+export async function relayTest(st) {
+  const r = await relayCall(st, { action: 'ping' });
+  relayVersion = r.version || 1;
+  return r;
+}
 
 function bytesToB64(bytes) {
   let bin = '';
@@ -129,11 +134,15 @@ export async function relayScheduleMail(st, mail) {
     },
   });
 }
-let relayVersion = null;
+// Version du code du relais (1 si très ancien). force : redemande (après une mise à jour du relais).
+export async function getRelayVersion(st, force = false) {
+  if (!hasRelay(st)) return 0;
+  if (relayVersion === null || force) relayVersion = (await relayCall(st, { action: 'ping' })).version || 1;
+  return relayVersion;
+}
 export async function relaySupportsBcc(st) {
   if (!hasRelay(st)) return false;
-  if (relayVersion === null) relayVersion = (await relayCall(st, { action: 'ping' })).version || 1;
-  return relayVersion >= 2;
+  return (await getRelayVersion(st)) >= 2;
 }
 
 // Récupère auprès du relais les envois effectués, et met les copies à jour.
