@@ -2,14 +2,14 @@
 // Celui qui est tiré est retiré de la roue pour le tirage suivant. L'ordre de passage est gardé
 // sur l'évaluation (a.passOrder = [id]) pour reprendre plus tard, même après avoir fermé la fenêtre.
 import * as db from './db.js';
-import { esc, $, modal, toast, studentName } from './util.js';
+import { esc, $, modal, toast, studentName, membersOf } from './util.js';
 
 const COLORS = ['#ff7828', '#141414', '#e8b07a', '#a8490d', '#6b5f52', '#ffb27a', '#3d3229', '#d9661c'];
 
 export async function wheelDialog(a, students, refresh) {
   const isGroup = a.kind === 'groupe';
   const all = isGroup
-    ? (a.groups || []).map(g => ({ id: g.id, name: g.name + (g.title ? ' · ' + g.title : ''), sub: g.studentIds.map(id => students.find(s => s.id === id)).filter(Boolean).map(s => s.firstName || studentName(s)).join(', ') }))
+    ? (a.groups || []).map(g => ({ id: g.id, name: g.name + (g.title ? ' · ' + g.title : ''), sub: membersOf(g.studentIds, students).map(studentName).join(', ') }))
     : students.map(s => ({ id: s.id, name: studentName(s), sub: '' }));
   if (all.length < 2) return toast(isGroup ? 'Créez au moins 2 groupes pour utiliser la roue.' : 'Il faut au moins 2 élèves.', 'error');
   let order = (a.passOrder || []).filter(id => all.some(x => x.id === id));

@@ -44,7 +44,7 @@ export async function exportClassXlsx(classId, semesterId, semesterName) {
   head.push('Moyenne /20');
   const rows = [head];
   for (const s of students) {
-    const row = [s.lastName || '', s.firstName || ''];
+    const row = [(s.lastName || '').toLocaleUpperCase('fr'), s.firstName || ''];
     for (const a of assignments) {
       const c = copyOf(a, s);
       row.push(c && c.status === 'done' ? resultCell(a.grid, c.evaluation) : c && c.pdf ? 'à corriger' : '');
@@ -66,7 +66,7 @@ export async function exportClassXlsx(classId, semesterId, semesterName) {
     for (const a of acq) for (const c of a.grid.criteria) h2.push(`${a.title} – ${c.label}`);
     const r2 = [h2];
     for (const s of students) {
-      const row = [s.lastName || '', s.firstName || ''];
+      const row = [(s.lastName || '').toLocaleUpperCase('fr'), s.firstName || ''];
       for (const a of acq) {
         const cp = copyOf(a, s);
         for (const c of a.grid.criteria) {

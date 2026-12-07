@@ -18,7 +18,7 @@ import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
 import * as depot from './depot.js';
 import { attachTextTools, toHtml, toPlain } from './richtext.js';
-import { esc, $, $$, modal, toast, pickFiles, attachDictation, studentName, download, confirmBox, fmtDate, busy } from './util.js';
+import { esc, $, $$, modal, toast, pickFiles, attachDictation, studentName, membersOf, download, confirmBox, fmtDate, busy } from './util.js';
 
 const MAX_MB = 24; // limite Gmail : 25 Mo par mail, encodage compris
 const DAY = 86400000;
@@ -105,7 +105,7 @@ const joinNames = l => (l.length <= 1 ? l.join('') : l.slice(0, -1).join(', ') +
 // Champs remplacés dans le mail de chaque élève
 export function studentVars(a, s, students) {
   const g = a.kind === 'groupe' ? (a.groups || []).find(x => x.studentIds.includes(s.id)) : null;
-  const others = g ? g.studentIds.filter(id => id !== s.id).map(id => students.find(x => x.id === id)).filter(Boolean).map(studentName) : [];
+  const others = g ? membersOf(g.studentIds, students).filter(x => x.id !== s.id).map(studentName) : [];
   const gt = g && ((a.brief && a.brief.groupText) || {})[g.id];
   return {
     prenom: s.firstName || studentName(s),
@@ -198,7 +198,7 @@ async function docsAttachments(docs) {
 // Mails de l'envoi individuel : un par élève coché ayant une adresse [{ sid, who, to, subject, body, attachments }]
 async function individualMails(a) {
   const ids = a.handout?.recipients || [];
-  const students = await db.by('students', 'classId', a.classId);
+  const students = (await db.by('students', 'classId', a.classId)).sort(db.sortStudents);
   const list = students.filter(s => ids.includes(s.id) && s.email);
   if (!list.length) throw Object.assign(new Error('aucun destinataire avec une adresse e-mail'), { final: true });
   const attachments = await docsAttachments(a.docs || []);
@@ -211,7 +211,7 @@ async function individualMails(a) {
 // qu'aux élèves qui n'ont pas encore déposé (le relais revérifie au moment d'envoyer, grâce à « depot »).
 async function depotMails(a, kind, at, settings) {
   const ids = a.handout?.recipients || [];
-  const students = await db.by('students', 'classId', a.classId);
+  const students = (await db.by('students', 'classId', a.classId)).sort(db.sortStudents);
   const list = students.filter(s => ids.includes(s.id) && s.email);
   if (!list.length) throw Object.assign(new Error('aucun destinataire avec une adresse e-mail'), { final: true });
   if (!sched.hasRelay(settings)) throw Object.assign(new Error('l’espace de dépôt demande le relais Google (Réglages)'), { final: true });
@@ -642,7 +642,7 @@ export async function editBrief(a, students, refresh) {
           ? `<div class="field"><span>Consignes propres à chaque groupe <small class="muted">(facultatif, ex. le sujet de l’exposé ; envoyées avec l’envoi individuel)</small></span>
         ${a.groups
           .map(
-            g => `<div class="hw-group"><span>👥 <b>${esc(g.name)}</b> <small class="muted">${g.studentIds.map(id => students.find(s => s.id === id)).filter(Boolean).map(studentName).map(esc).join(', ')}</small></span>
+            g => `<div class="hw-group"><span>👥 <b>${esc(g.name)}</b> <small class="muted">${membersOf(g.studentIds, students).map(studentName).map(esc).join(', ')}</small></span>
           <textarea class="input" rows="2" data-gtext="${g.id}" placeholder="Ex. Sujet : la révolution industrielle">${esc((b.groupText || {})[g.id] || '')}</textarea>
           <button type="button" class="btn small" data-gmic="${g.id}">🎙 Dicter</button></div>`
           )

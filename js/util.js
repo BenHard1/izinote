@@ -17,7 +17,11 @@ export const parseNum = s => {
 };
 export const fmtDate = ts => (ts ? new Date(ts).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' }) : '');
 
-export const studentName = s => [s.firstName, s.lastName].filter(Boolean).join(' ') || 'Sans nom';
+// Affichage unique d'un élève, partout dans l'appli : « NOM Prénom » (nom de famille en majuscules d'abord),
+// pour repérer les élèves d'un coup d'œil dans des listes triées par nom (voir db.sortStudents).
+export const studentName = s => [(s.lastName || '').trim().toLocaleUpperCase('fr'), (s.firstName || '').trim()].filter(Boolean).join(' ') || 'Sans nom';
+// Membres d'un groupe, dans l'ordre de la liste d'élèves (déjà triée par nom).
+export const membersOf = (ids, students) => students.filter(s => (ids || []).includes(s.id));
 
 export function normalize(s) {
   return String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();

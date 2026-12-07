@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import {
-  esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName,
+  esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName, membersOf,
   computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
   busy, gridSections, isAverage, averageTop,
@@ -908,7 +908,7 @@ async function assignmentView(id) {
                   .map(g => {
                     const gc = copyOf('g_' + g.id);
                     const r = gc ? computeResult(grid, gc.evaluation) : null;
-                    return `<div class="list-item"><a class="li-main" href="#/corriger/${id}/g_${g.id}"><b>👥 ${esc(g.name)}${g.title ? ` · ${esc(g.title)}` : ''}</b><small>${g.studentIds.map(sid => students.find(s => s.id === sid)).filter(Boolean).map(studentName).map(esc).join(', ') || 'Aucun membre'}</small></a>
+                    return `<div class="list-item"><a class="li-main" href="#/corriger/${id}/g_${g.id}"><b>👥 ${esc(g.name)}${g.title ? ` · ${esc(g.title)}` : ''}</b><small>${membersOf(g.studentIds, students).map(studentName).map(esc).join(', ') || 'Aucun membre'}</small></a>
                     <div class="li-side row">${r && r.short && gc.status === 'done' ? `<span class="score">${esc(r.short)}</span>` : ''}
                       <button class="icon-btn" data-editg="${g.id}" title="Modifier le groupe">✎</button><button class="icon-btn" data-delg="${g.id}" title="Supprimer le groupe">🗑</button>
                       <a class="btn small ${gc && gc.status === 'done' ? '' : 'primary'}" href="#/corriger/${id}/g_${g.id}">${gc && gc.status === 'done' ? 'Revoir' : 'Évaluer'}</a></div></div>`;
@@ -1062,7 +1062,7 @@ async function archivesView(id) {
   const cls = await db.get('classes', id);
   if (!cls) return go('#/');
   const current = await ensureSemesters(cls);
-  const students = await db.by('students', 'classId', id);
+  const students = (await db.by('students', 'classId', id)).sort(db.sortStudents);
   const all = (await db.by('assignments', 'classId', id)).sort((a, b) => dateOf(b) - dateOf(a) || (b.createdAt || 0) - (a.createdAt || 0));
   const archived = all.filter(a => a.closedAt || semesterOf(cls, a) !== current.id);
   const stats = {};
@@ -1657,7 +1657,7 @@ async function correctView(assignmentId, studentId) {
   const cls = await db.get('classes', a.classId);
   const students = (await db.by('students', 'classId', a.classId)).sort(db.sortStudents);
   // copie de groupe : noms des membres affichés en haut de la page
-  if (isGroupCopy) s.memberNames = group.studentIds.map(sid => students.find(x => x.id === sid)).filter(Boolean).map(studentName);
+  if (isGroupCopy) s.memberNames = membersOf(group.studentIds, students).map(studentName);
   const copy = await getOrCreateCopy(assignmentId, studentId);
   const settings = await db.getSettings();
   document.body.classList.add('fullscreen');
@@ -1670,9 +1670,8 @@ async function correctView(assignmentId, studentId) {
   const members = [];
   if (isGroupCopy) {
     const copies = await db.by('copies', 'assignmentId', assignmentId);
-    for (const sid of group.studentIds) {
-      const st = students.find(x => x.id === sid);
-      if (!st) continue;
+    for (const st of membersOf(group.studentIds, students)) {
+      const sid = st.id;
       const mc = copies.find(c => c.studentId === sid);
       const ev = (mc && mc.evaluation) || {};
       members.push({ id: sid, name: studentName(st), first: st.firstName || studentName(st), part: +ev._part || 0, bonus: [...(ev._bonus || [])], comment: (mc && mc.individualComment) || '', override: !!(mc && mc.override), mark: (mc && mc.memberMark) || null });
