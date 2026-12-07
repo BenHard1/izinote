@@ -1326,6 +1326,7 @@ async function propagateGroup(a, gc) {
       correctedAt: gc.correctedAt,
       annotations: JSON.parse(JSON.stringify(gc.annotations || {})),
       videos: (gc.videos || []).map(v => ({ ...v })),
+      looseVideos: JSON.parse(JSON.stringify(gc.looseVideos || [])),
       pdf: gc.pdf || null,
       pdfRev: gc.pdf ? gc.pdfRev || null : null,
       fileName: gc.fileName || null,

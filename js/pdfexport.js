@@ -123,7 +123,7 @@ function wrapText(text, font, size, maxWidth) {
 export async function buildCorrectedPdf({ copy, student, assignment, cls, settings }) {
   let doc;
   const hasPdf = copy.pdf instanceof Blob;
-  const vids = hasPdf ? listVideos(copy) : [];
+  const vids = listVideos(copy).filter(x => hasPdf || x.page < 0);
   const vidOf = new Map(vids.map(x => [x.it, x]));
   const embed = videosToEmbed(vids);
   if (hasPdf) {
@@ -201,7 +201,7 @@ export async function buildCorrectedPdf({ copy, student, assignment, cls, settin
     embed.delete(x.file.id);
     await doc.attach(new Uint8Array(await x.file.blob.arrayBuffer()), x.file.name, {
       mimeType: x.file.type || 'video/mp4',
-      description: `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''} (page ${x.page + 1})`,
+      description: `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''}${x.page >= 0 ? ` (page ${x.page + 1})` : ''}`,
       creationDate: new Date(),
       modificationDate: new Date(),
     });
@@ -358,7 +358,7 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
       ensure(h);
       if (x.url) drawQr(page, x.url, M, y, Q);
       page.drawText(safe(name), { x: tx, y: y - 13, size: 11.5, font: bold, color: ink });
-      page.drawText(safe(`page ${x.page + 1}`), { x: tx + bold.widthOfTextAtSize(safe(name), 11.5) + 8, y: y - 13, size: 9.5, font, color: grey });
+      if (x.page >= 0) page.drawText(safe(`page ${x.page + 1}`), { x: tx + bold.widthOfTextAtSize(safe(name), 11.5) + 8, y: y - 13, size: 9.5, font, color: grey });
       let ly = y - 32;
       for (const l of wrapped)
         for (const ln of l.w) {

@@ -555,6 +555,7 @@ export async function mountEditor(root, ctx) {
     else if ((it.label || '') !== r.label) it.label = r.label;
     else return void undo.pop();
     changed();
+    renderPanel();
   }
   async function addVideoAt(p, x, y) {
     const r = await addVideoDialog();
@@ -568,6 +569,7 @@ export async function mountEditor(root, ctx) {
     } else item.url = r.url;
     itemsOf(p).push(item);
     changed();
+    renderPanel();
     toast('Vidéo ajoutée. Touchez la pastille pour la regarder ou lui donner un titre.', 'success');
   }
 
@@ -1259,6 +1261,14 @@ export async function mountEditor(root, ctx) {
         ${speechSupported ? '<p class="muted small">Dictée : dites « virgule », « point », « à la ligne ».</p>' : '<p class="muted small">Dictée indisponible dans ce navigateur : utilisez Chrome, ou le micro du clavier Samsung.</p>'}
         </div>
       </div>
+      <div class="panel-sec ${fold.videos ? 'folded' : ''}">
+        <div class="panel-head">${foldBtn('videos', '🎬 Vidéos')}${fold.videos && listVideos(copy).length ? `<span class="muted small">${listVideos(copy).length}</span>` : ''}</div>
+        <div class="fold-body">
+        ${listVideos(copy).map(x => `<button type="button" class="btn small block vid-row" data-p="vplay" data-n="${x.n}">▶ Vidéo ${x.n}${x.it.label ? ' – ' + esc(x.it.label) : ''}<small class="muted">${x.page >= 0 ? ` · page ${x.page + 1}` : x.url && !x.file ? ' · lien' : ''}</small></button>`).join('')}
+        <button type="button" class="btn ghost small block" data-p="vadd">＋ Ajouter une vidéo${student.isGroup ? ' pour le groupe' : ''}</button>
+        <p class="muted small">${copy.pdf instanceof Blob ? 'Pour placer une vidéo à un endroit précis de la copie, utilisez l’outil 🎬 puis touchez la page. ' : ''}L’élève la retrouve dans son PDF corrigé (lien et QR code) et dans le mail.</p>
+        </div>
+      </div>
       ${student.isGroup ? '</div>' : ''}
       ${memberHtml && !mark ? `<div class="panel-sec ${fold.members ? 'folded' : ''}"><div class="panel-head">${foldBtn('members', 'Commentaires individuels')}</div><div class="fold-body">${memberHtml}</div></div>` : ''}
       <div class="panel-sec actions">
@@ -1333,6 +1343,37 @@ export async function mountEditor(root, ctx) {
     if (!b) return;
     const cid = b.dataset.c;
     switch (b.dataset.p) {
+      case 'vadd': {
+        const r = await addVideoDialog();
+        if (!r || destroyed) return;
+        const item = { t: 'video', label: '' };
+        if (r.file) {
+          copy.videos = copy.videos || [];
+          copy.videos.push(r.file);
+          item.v = r.file.id;
+        } else item.url = r.url;
+        (copy.looseVideos = copy.looseVideos || []).push(item);
+        changed();
+        renderPanel();
+        toast('Vidéo ajoutée. Touchez-la dans la liste pour la regarder ou lui donner un titre.', 'success');
+        return;
+      }
+      case 'vplay': {
+        const entry = listVideos(copy).find(x => x.n === +b.dataset.n);
+        if (!entry) return;
+        if (entry.page >= 0) {
+          const p = pages[entry.page];
+          if (p) return videoMenu(p, entry.it);
+          return;
+        }
+        const r = await openVideo(entry);
+        if (!r) return;
+        if (r === 'delete') copy.looseVideos = copy.looseVideos.filter(x => x !== entry.it);
+        else entry.it.label = r.label;
+        changed();
+        renderPanel();
+        return;
+      }
       case 'mmark': {
         // membre du groupe absent / non rendu
         const m = ctx.members.find(x => x.id === b.dataset.k);

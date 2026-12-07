@@ -1,5 +1,6 @@
 // Vidéos dans les corrections : le prof pose une vidéo (filmée, importée ou un lien) sur une page de la copie.
 //  - annotation : { t: 'video', x, y, label, v: id de la vidéo (fichier) } ou { t: 'video', x, y, label, url } (lien) ;
+//  - sans page (oral, travail de groupe sans document, ou vidéo générale) : copy.looseVideos = [même objet sans x, y] ;
 //  - fichiers : copy.videos = [{ id, name, type, size, blob, driveId, url }] (le Blob reste hors des annotations,
 //    qui sont copiées en JSON pour annuler / rétablir).
 // Un PDF ne lit pas de vidéo : à l'envoi, chaque vidéo filmée ou importée est publiée dans le Google Drive du Gmail
@@ -27,6 +28,10 @@ export function listVideos(copy) {
         out.push({ it, page: +key, file, url: it.url || (file && file.url) || '' });
       }
   out.sort((a, b) => a.page - b.page || a.it.y - b.it.y || a.it.x - b.it.x);
+  for (const it of copy.looseVideos || []) {
+    const file = it.v ? (copy.videos || []).find(v => v.id === it.v) || null : null;
+    out.push({ it, page: -1, file, url: it.url || (file && file.url) || '' });
+  }
   out.forEach((x, k) => (x.n = k + 1));
   return out;
 }
@@ -53,7 +58,7 @@ export async function addVideoDialog() {
   const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
   const choice = await modal({
     title: 'Ajouter une vidéo',
-    body: `<p class="muted small">La vidéo se place à l’endroit touché. L’élève la regarde depuis son PDF corrigé (pastille ▶ cliquable et QR code sur la fiche).</p>
+    body: `<p class="muted small">L’élève la regarde depuis son PDF corrigé (pastille ▶ cliquable et QR code sur la fiche).</p>
       <div class="vid-choices">
         <button class="btn" data-vc="record">🎥 Filmer maintenant</button>
         <button class="btn" data-vc="file">📁 Choisir une vidéo</button>
@@ -269,11 +274,11 @@ export async function openVideo(entry) {
   }
   let label = it.label || '';
   const r = await modal({
-    title: `Vidéo ${n} · page ${page + 1}`,
+    title: `Vidéo ${n}${page >= 0 ? ` · page ${page + 1}` : ''}`,
     wide: true,
     body: `${player}
       <label class="field"><span>Titre affiché (facultatif)</span><input class="input" id="vlabel" value="${esc(label)}" placeholder="ex. Explication de l’exercice 2"></label>
-      <p class="muted small">Pour déplacer la pastille, faites-la glisser sur la page.</p>`,
+      ${page >= 0 ? '<p class="muted small">Pour déplacer la pastille, faites-la glisser sur la page.</p>' : ''}`,
     actions: [
       { label: 'Supprimer', value: 'delete', cls: 'danger' },
       { label: 'Fermer', value: 'ok', cls: 'primary' },
@@ -403,7 +408,7 @@ export function mailLines(copy) {
   const vids = listVideos(copy);
   if (!vids.length) return '';
   const lines = vids.map(x => {
-    const name = `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''} (page ${x.page + 1})`;
+    const name = `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''}${x.page >= 0 ? ` (page ${x.page + 1})` : ''}`;
     if (x.url) return `• ${name} : ${x.url}`;
     if (x.file && x.file.blob instanceof Blob && x.file.blob.size <= MAX_EMBED) return `• ${name} : jointe au PDF (ouvrez-le avec Adobe Acrobat Reader, icône trombone)`;
     return `• ${name} : non jointe à ce mail, demandez-la à votre professeur`;

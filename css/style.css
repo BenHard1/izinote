@@ -731,3 +731,4 @@ button.linkish { background: none; border: none; text-align: left; font: inherit
 iframe.vid-player { aspect-ratio: 16 / 9; height: auto; }
 .vid-rec-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .vid-rec-time { font-weight: 700; color: var(--danger, #d62828); font-variant-numeric: tabular-nums; }
+.vid-row { justify-content: flex-start; text-align: left; margin-bottom: 6px; }
