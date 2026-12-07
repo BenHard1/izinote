@@ -192,6 +192,7 @@ export async function exportAll() {
     if (name === 'copies') {
       for (const r of rows) {
         if (r.pdf instanceof Blob) r.pdf = { __b64: await blobToB64(r.pdf) };
+        for (const v of r.videos || []) if (v.blob instanceof Blob) v.blob = { __b64: await blobToB64(v.blob) };
       }
     }
     if (name === 'assignments' || name === 'library') {
@@ -210,6 +211,7 @@ export async function importAll(file, { replace = true } = {}) {
     for (const r of json.data[name] || []) {
       if (r.pdf && r.pdf.__b64) r.pdf = b64ToBlob(r.pdf.__b64);
       for (const d of r.docs || []) if (d.blob && d.blob.__b64) d.blob = b64ToBlob(d.blob.__b64, d.type || 'application/octet-stream');
+      for (const v of r.videos || []) if (v.blob && v.blob.__b64) v.blob = b64ToBlob(v.blob.__b64, v.type || 'video/mp4');
       // la sauvegarde restaurée devient la version la plus récente (pour la synchronisation)
       r.updatedAt = Date.now();
       await putRaw(name, r);

@@ -1,11 +1,12 @@
 // Envoi des mails par l'API Gmail, depuis le compte Gmail dédié (gratuit).
 // L'autorisation se fait via Google Identity Services : une fenêtre Google s'ouvre, on se connecte, c'est tout.
 
-// gmail.send : envoyer les mails ; drive.appdata : dossier caché de l'appli dans le Drive (synchronisation).
+// gmail.send : envoyer les mails ; drive.appdata : dossier caché de l'appli dans le Drive (synchronisation) ;
+// drive.file : les vidéos de correction publiées par l'appli (dossier « IziNote – vidéos »).
 // L'appli ne voit que ses propres fichiers, pas le reste du Drive.
 import { hasFormatting, toPlain, mailHtml } from './richtext.js';
 
-const SCOPE = 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/drive.appdata';
+const SCOPE = 'https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/drive.appdata https://www.googleapis.com/auth/drive.file';
 let gisLoaded = null;
 let token = null;
 let tokenExpiry = 0;
@@ -36,10 +37,13 @@ export const forgetToken = () => {
 };
 let grantedScope = '';
 export const hasScope = s => grantedScope.split(' ').includes(s);
+// Jeton en cours s'il couvre cette autorisation (sinon null)
+export const tokenFor = s => (hasValidToken() && hasScope(s) ? token : null);
 
 // À appeler directement dans un clic (sinon la fenêtre Google est bloquée).
-export function authorize(clientId) {
-  if (hasValidToken()) return Promise.resolve(token);
+// scope : redemande l'autorisation si le jeton en cours ne la couvre pas (jeton obtenu avant une mise à jour).
+export function authorize(clientId, { scope } = {}) {
+  if (hasValidToken() && (!scope || hasScope(scope))) return Promise.resolve(token);
   if (!window.google || !window.google.accounts) return Promise.reject(new Error('Service Google pas encore chargé, réessayez dans une seconde.'));
   if (!tokenClient || tokenClientId !== clientId) {
     tokenClientId = clientId;

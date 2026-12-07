@@ -5,7 +5,8 @@
 //  - izinote-donnees.json : toutes les données (écoles, classes, étudiants, devoirs, copies sans le PDF,
 //    grilles, réglages) et la liste des suppressions ;
 //  - pdf_<copie>_<version>.pdf : le PDF de chaque copie, envoyé une seule fois par version ;
-//  - doc_<document> : les documents de travail joints aux devoirs (jamais modifiés, envoyés une seule fois).
+//  - doc_<document> : les documents de travail joints aux devoirs (jamais modifiés, envoyés une seule fois) ;
+//  - vid_<vidéo> : les vidéos de correction posées sur les copies (jamais modifiées, envoyées une seule fois).
 //
 // Fusion enregistrement par enregistrement : la version modifiée en dernier gagne, et une suppression
 // plus récente que la dernière modification l'emporte. On peut donc travailler hors ligne sur deux
@@ -116,6 +117,7 @@ const download = async (token, id) => (await api(`${API}/files/${id}?alt=media`,
 const remove = (token, id) => api(`${API}/files/${id}`, { method: 'DELETE' }, token).catch(() => {});
 const pdfName = (copyId, rev) => `pdf_${copyId}_${rev}.pdf`;
 const docName = docId => `doc_${docId}`;
+const vidName = vidId => `vid_${vidId}`;
 
 // ---------- Synchronisation ----------
 let running = null;
@@ -239,6 +241,16 @@ async function syncWith(token, localClientId) {
             })
           );
         }
+        if (name === 'copies' && rec.videos) {
+          rec.videos = await Promise.all(
+            rec.videos.map(async v => {
+              const lv = (l?.videos || []).find(x => x.id === v.id && x.blob instanceof Blob);
+              if (lv) return { ...v, blob: lv.blob };
+              const f = byName.get(vidName(v.id));
+              return { ...v, blob: f ? new Blob([await download(token, f.id)], { type: v.type || 'video/mp4' }) : null };
+            })
+          );
+        }
         await db.putRaw(name, rec);
         applied++;
       } else if (name === 'copies' && l.pdf instanceof Blob && l.pdfRev && !byName.has(pdfName(id, l.pdfRev))) {
@@ -254,8 +266,17 @@ async function syncWith(token, localClientId) {
           byName.set(docName(d.id), { id: fid, name: docName(d.id) });
         }
       }
+      if (name === 'copies' && l) {
+        // vidéos de correction ajoutées sur cet appareil
+        for (const v of l.videos || []) {
+          if (!(v.blob instanceof Blob) || byName.has(vidName(v.id))) continue;
+          const fid = await upload(token, { name: vidName(v.id), blob: v.blob });
+          byName.set(vidName(v.id), { id: fid, name: vidName(v.id) });
+        }
+      }
       const pub = { ...win };
       if (name === 'copies') delete pub.pdf;
+      if (name === 'copies' && pub.videos) pub.videos = pub.videos.map(({ blob, ...v }) => v);
       if (WITH_DOCS(name) && pub.docs) pub.docs = pub.docs.map(({ blob, ...d }) => d);
       out.push(pub);
     }
@@ -279,6 +300,8 @@ async function syncWith(token, localClientId) {
   for (const f of files) if (f.name.startsWith('pdf_') && !used.has(f.name)) await remove(token, f.id);
   const usedDocs = new Set([...merged.assignments, ...merged.library].flatMap(a => (a.docs || []).map(d => docName(d.id))));
   for (const f of files) if (f.name.startsWith('doc_') && !usedDocs.has(f.name)) await remove(token, f.id);
+  const usedVids = new Set(merged.copies.flatMap(c => (c.videos || []).map(v => vidName(v.id))));
+  for (const f of files) if (f.name.startsWith('vid_') && !usedVids.has(f.name)) await remove(token, f.id);
 
   // ID client propre à l'appareil (si les réglages viennent d'ailleurs, on garde celui qui marche ici)
   if (applied && localClientId) {

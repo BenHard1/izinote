@@ -1,9 +1,10 @@
 // Écran de correction : affichage du PDF, annotation au stylet, grille, commentaire (écrit ou dicté).
-import { esc, $, $$, modal, toast, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE } from './util.js';
+import { esc, $, $$, modal, toast, busy, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE } from './util.js';
 import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
 import { BUILTIN_STAMPS, STAMP_SIZES, IMAGE_SCALE, drawStampCanvas, stampBoxCss, preloadImage } from './stamps.js';
+import { addVideoDialog, openVideo, listVideos, pruneVideos, publishVideos } from './video.js';
 
 const COLORS = ['#d62828', '#1f8a3a', '#1d4ed8', '#111111'];
 const HL_COLORS = ['#ffd60a', '#7ee081', '#7cc6fe', '#ff9ecd'];
@@ -77,6 +78,7 @@ export async function mountEditor(root, ctx) {
         <button class="tool" data-tool="hl" title="Surligneur">🖍️</button>
         <button class="tool" data-tool="text" title="Texte (clavier ou dictée)">T</button>
         <button class="tool" data-tool="stamp" title="Tampons">🏷️</button>
+        <button class="tool" data-tool="video" title="Vidéo : filmer, importer ou lien">🎬</button>
         <button class="tool" data-tool="eraser" title="Gomme">⌫</button>
         <button class="tool" data-tool="hand" title="Déplacer">✋</button>
       </div>
@@ -201,8 +203,9 @@ export async function mountEditor(root, ctx) {
         `<button class="stamp-btn add" data-act="stamps" title="Créer ou supprimer des tampons (texte ou image)">＋ Tampon</button>`
       : '';
     $('.stamps', root).style.display = isStamp ? '' : 'none';
-    $('.colors', root).style.display = st.tool === 'eraser' || st.tool === 'hand' ? 'none' : '';
-    $('.widths', root).style.display = st.tool === 'eraser' || st.tool === 'hand' ? 'none' : '';
+    const plain = st.tool === 'eraser' || st.tool === 'hand' || st.tool === 'video';
+    $('.colors', root).style.display = plain ? 'none' : '';
+    $('.widths', root).style.display = plain ? 'none' : '';
     $('.zoomlabel', root).textContent = Math.round(st.zoom * 100) + '%';
     $('[data-act=undo]', root).disabled = !undo.length;
     $('[data-act=redo]', root).disabled = !redo.length;
@@ -420,6 +423,7 @@ export async function mountEditor(root, ctx) {
   let saveTimer = null;
   function changed() {
     renderToolbar();
+    renderBadges();
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => ctx.save(copy), 600);
   }
@@ -482,7 +486,89 @@ export async function mountEditor(root, ctx) {
       p.div.style.height = h + 'px';
     }
     if (stampSel) placeStampBar();
+    renderBadges();
     scheduleRender();
+  }
+
+  // ---------- Vidéos : pastilles « ▶ Vidéo n » posées sur les pages ----------
+  function renderBadges() {
+    const vids = listVideos(copy);
+    for (const p of pages) {
+      p.div.querySelectorAll('.vid-badge').forEach(b => b.remove());
+      for (const x of vids.filter(v => v.page === p.i)) p.div.appendChild(makeBadge(p, x));
+    }
+  }
+  function makeBadge(p, x) {
+    const { it } = x;
+    const b = document.createElement('button');
+    b.className = 'vid-badge' + (x.file && !(x.file.blob instanceof Blob) ? ' missing' : '');
+    b.title = 'Regarder, renommer ou supprimer · glisser pour déplacer';
+    const h = Math.max(22, (p.cssW || 600) * 0.032);
+    Object.assign(b.style, { left: it.x * 100 + '%', top: it.y * 100 + '%', height: h + 'px', fontSize: h * 0.48 + 'px', borderRadius: h * 0.3 + 'px' });
+    b.innerHTML = `<span class="vid-play"></span><span>Vidéo ${x.n}${it.label ? ' – ' + esc(it.label.length > 40 ? it.label.slice(0, 39) + '…' : it.label) : ''}</span>${x.url ? '' : x.file ? '' : ''}`;
+    let drag = null;
+    b.addEventListener('pointerdown', e => {
+      e.stopPropagation();
+      e.preventDefault();
+      try {
+        b.setPointerCapture(e.pointerId);
+      } catch {}
+      drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, moved: false, r: p.div.getBoundingClientRect(), ox: it.x, oy: it.y };
+    });
+    b.addEventListener('pointermove', e => {
+      if (!drag || drag.id !== e.pointerId) return;
+      e.stopPropagation();
+      const dx = e.clientX - drag.sx,
+        dy = e.clientY - drag.sy;
+      if (!drag.moved && Math.hypot(dx, dy) < 8) return;
+      drag.moved = true;
+      drag.nx = Math.min(0.97, Math.max(0, drag.ox + dx / drag.r.width));
+      drag.ny = Math.min(0.97, Math.max(0, drag.oy + dy / drag.r.height));
+      b.style.left = drag.nx * 100 + '%';
+      b.style.top = drag.ny * 100 + '%';
+    });
+    const up = e => {
+      if (!drag || drag.id !== e.pointerId) return;
+      e.stopPropagation();
+      const d = drag;
+      drag = null;
+      if (d.moved) {
+        if (e.type === 'pointercancel') return renderBadges();
+        pushHistory();
+        it.x = d.nx;
+        it.y = d.ny;
+        changed();
+      } else if (e.type === 'pointerup') videoMenu(p, it);
+    };
+    b.addEventListener('pointerup', up);
+    b.addEventListener('pointercancel', up);
+    b.addEventListener('click', e => e.stopPropagation());
+    return b;
+  }
+  async function videoMenu(p, it) {
+    const entry = listVideos(copy).find(x => x.it === it);
+    if (!entry) return;
+    const r = await openVideo(entry);
+    if (!r) return;
+    pushHistory();
+    if (r === 'delete') copy.annotations[p.i] = itemsOf(p).filter(x => x !== it);
+    else if ((it.label || '') !== r.label) it.label = r.label;
+    else return void undo.pop();
+    changed();
+  }
+  async function addVideoAt(p, x, y) {
+    const r = await addVideoDialog();
+    if (!r || destroyed) return;
+    pushHistory();
+    const item = { t: 'video', x: Math.min(0.9, x), y: Math.min(0.96, y), label: '' };
+    if (r.file) {
+      copy.videos = copy.videos || [];
+      copy.videos.push(r.file);
+      item.v = r.file.id;
+    } else item.url = r.url;
+    itemsOf(p).push(item);
+    changed();
+    toast('Vidéo ajoutée. Touchez la pastille pour la regarder ou lui donner un titre.', 'success');
   }
 
   // ---------- Tampon sélectionné : agrandir / réduire / supprimer ----------
@@ -746,6 +832,8 @@ export async function mountEditor(root, ctx) {
       drawing = { pointerId: e.pointerId, pointerType: e.pointerType, p: hit.p, r: hit.r, text: [x, y], sx: e.clientX, sy: e.clientY };
     } else if (st.tool === 'stamp') {
       drawing = { pointerId: e.pointerId, pointerType: e.pointerType, p: hit.p, r: hit.r, stampAt: [x, y], sx: e.clientX, sy: e.clientY };
+    } else if (st.tool === 'video') {
+      drawing = { pointerId: e.pointerId, pointerType: e.pointerType, p: hit.p, r: hit.r, videoAt: [x, y], sx: e.clientX, sy: e.clientY };
     }
   });
 
@@ -810,6 +898,8 @@ export async function mountEditor(root, ctx) {
       changed();
     } else if (d.erased) {
       changed();
+    } else if (d.videoAt && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 16 && e.type !== 'pointercancel') {
+      addVideoAt(d.p, d.videoAt[0], d.videoAt[1]);
     } else if (d.text && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 12 && e.type !== 'pointercancel') {
       textAt(d.p, d.text[0], d.text[1]);
     } else if (d.stampAt && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 16 && e.type !== 'pointercancel') {
@@ -1406,6 +1496,16 @@ export async function mountEditor(root, ctx) {
       case 'pdf': {
         b.disabled = true;
         try {
+          // vidéos : publiées dans le Drive (lien et QR code dans le PDF) si le Gmail dédié est relié, sinon jointes au PDF
+          if (settings.googleClientId && listVideos(copy).some(x => x.file && !x.url && x.file.blob instanceof Blob)) {
+            const bz = busy('Envoi de la vidéo dans votre Google Drive…');
+            try {
+              const r = await publishVideos(copy, settings, { interactive: true, onStep: (k, n) => n > 1 && bz.set(`Envoi des vidéos dans votre Google Drive (${k}/${n})…`) });
+              if (r.failed.length) toast('Vidéo non publiée (' + r.failed[0] + ') : elle est jointe au PDF.', 'error');
+            } finally {
+              bz.done();
+            }
+          }
           await ctx.save(copy);
           const bytes = await buildCorrectedPdf({ copy, student, assignment, cls: ctx.cls, settings });
           download(new Blob([bytes], { type: 'application/pdf' }), correctedFileName(student, assignment));
@@ -1444,6 +1544,7 @@ export async function mountEditor(root, ctx) {
     ro.disconnect();
     document.removeEventListener('keydown', onKey);
     clearTimeout(saveTimer);
+    pruneVideos(copy);
     await ctx.save(copy);
     if (pdf) pdf.destroy();
   };

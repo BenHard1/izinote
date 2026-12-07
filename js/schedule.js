@@ -9,6 +9,7 @@ import * as gmail from './gmail.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
 import { hasFormatting, toPlain, mailHtml } from './richtext.js';
 import { computeResult, resultText, toast, esc, fullComment, progressPill } from './util.js';
+import { listVideos, publishVideos, mailLines } from './video.js';
 
 export function mailVars(a, cls, s, c, settings) {
   const r = computeResult(a.grid, c?.evaluation || {});
@@ -24,13 +25,29 @@ export function mailVars(a, cls, s, c, settings) {
   };
 }
 
+// Liens des vidéos : à la place de {videos} si le modèle de mail le prévoit, sinon avant la formule de fin
+function withVideos(body, vids) {
+  if (body.includes('{videos}')) return body.replace('{videos}', vids);
+  const paras = body.trimEnd().split(/\n\s*\n/);
+  if (paras.length > 2 && paras[paras.length - 1].length < 120) paras.splice(paras.length - 1, 0, vids);
+  else paras.push(vids);
+  return paras.join('\n\n');
+}
+
 export async function prepareMail(a, cls, s, c, settings) {
+  // vidéos de correction : publiées dans le Drive du Gmail dédié (lien + QR code dans le PDF), sinon jointes au PDF
+  if (listVideos(c).some(x => x.file && !x.url)) {
+    const r = await publishVideos(c, settings);
+    if (r.published) await db.put('copies', c);
+  }
   const bytes = await buildCorrectedPdf({ copy: c, student: s, assignment: a, cls, settings });
   const v = mailVars(a, cls, s, c, settings);
+  const vids = mailLines(c);
+  const body = gmail.fillTemplate(settings.mailBody, v);
   return {
     to: s.email,
     subject: gmail.fillTemplate(settings.mailSubject, v),
-    body: gmail.fillTemplate(settings.mailBody, v),
+    body: vids ? withVideos(body, vids) : body.replace(/\{videos\}\n?/g, ''),
     attachment: { name: correctedFileName(s, a), bytes },
   };
 }

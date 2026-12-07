@@ -2,8 +2,70 @@
 import { computeResult, studentName, fmtDate, fullComment } from './util.js';
 import { drawStampPdf } from './stamps.js';
 import { blocks, toPlain } from './richtext.js';
+import { listVideos, MAX_EMBED } from './video.js';
 
-const { PDFDocument, StandardFonts, rgb, LineCapStyle, PageSizes } = window.PDFLib;
+const { PDFDocument, StandardFonts, rgb, LineCapStyle, PageSizes, PDFString } = window.PDFLib;
+const ORANGE = rgb(1, 0.47, 0.16);
+
+// Zone cliquable qui ouvre une adresse web (lecteurs PDF du téléphone, de l'ordinateur…)
+function addLink(doc, page, [x1, y1, x2, y2], url) {
+  const annot = doc.context.obj({
+    Type: 'Annot',
+    Subtype: 'Link',
+    Rect: [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)],
+    Border: [0, 0, 0],
+    A: { Type: 'Action', S: 'URI', URI: PDFString.of(url) },
+  });
+  page.node.addAnnot(doc.context.register(annot));
+}
+
+// Rectangle à coins arrondis (x, y = coin haut gauche en coordonnées PDF)
+function roundRectPath(x, y, w, h, r) {
+  const P = (a, b) => `${a.toFixed(2)},${(-b).toFixed(2)}`;
+  return `M${P(x + r, y)} L${P(x + w - r, y)} Q${P(x + w, y)} ${P(x + w, y - r)} L${P(x + w, y - h + r)} Q${P(x + w, y - h)} ${P(x + w - r, y - h)} L${P(x + r, y - h)} Q${P(x, y - h)} ${P(x, y - h + r)} L${P(x, y - r)} Q${P(x, y)} ${P(x + r, y)} Z`;
+}
+
+// Pastille « ▶ Vidéo 2 – titre » posée sur la page (cliquable si la vidéo est en ligne)
+function drawVideoBadge(doc, page, { x, y, size, n, label, url, bold, safe }) {
+  const h = size;
+  const fs = h * 0.48;
+  const text = safe(`Vidéo ${n}${label ? ' – ' + (label.length > 40 ? label.slice(0, 39) + '…' : label) : ''}`);
+  const w = h * 1.05 + bold.widthOfTextAtSize(text, fs) + h * 0.45;
+  page.drawSvgPath(roundRectPath(x, y, w, h, h * 0.3), { x: 0, y: 0, color: ORANGE, borderColor: rgb(1, 1, 1), borderWidth: h * 0.05 });
+  const cx = x + h * 0.55,
+    cy = y - h / 2,
+    t = h * 0.2;
+  page.drawSvgPath(`M${(cx - t * 0.8).toFixed(2)},${(-(cy + t)).toFixed(2)} L${(cx + t * 1.1).toFixed(2)},${(-cy).toFixed(2)} L${(cx - t * 0.8).toFixed(2)},${(-(cy - t)).toFixed(2)} Z`, { x: 0, y: 0, color: rgb(1, 1, 1) });
+  page.drawText(text, { x: x + h * 1.05, y: y - h / 2 - fs * 0.35, size: fs, font: bold, color: rgb(1, 1, 1) });
+  if (url) addLink(doc, page, [x, y - h, x + w, y], url);
+}
+
+// QR code dessiné en carrés (coin haut gauche x, y)
+function drawQr(page, url, x, y, size) {
+  if (!window.qrcode) return false;
+  const qr = window.qrcode(0, 'M');
+  qr.addData(url);
+  qr.make();
+  const n = qr.getModuleCount();
+  const m = size / (n + 2);
+  page.drawRectangle({ x, y: y - size, width: size, height: size, color: rgb(1, 1, 1) });
+  for (let r = 0; r < n; r++)
+    for (let c = 0; c < n; c++) if (qr.isDark(r, c)) page.drawRectangle({ x: x + (c + 1) * m, y: y - (r + 2) * m, width: m + 0.02, height: m + 0.02, color: rgb(0, 0, 0) });
+  return true;
+}
+
+// Vidéos non publiées : jointes au PDF tant qu'elles ne dépassent pas MAX_EMBED au total
+function videosToEmbed(vids) {
+  const out = new Set();
+  let total = 0;
+  for (const x of vids) {
+    if (x.url || !x.file || !(x.file.blob instanceof Blob) || out.has(x.file.id)) continue;
+    if (total + x.file.blob.size > MAX_EMBED) continue;
+    total += x.file.blob.size;
+    out.add(x.file.id);
+  }
+  return out;
+}
 
 function hexToRgb(hex) {
   const h = hex.replace('#', '');
@@ -61,6 +123,9 @@ function wrapText(text, font, size, maxWidth) {
 export async function buildCorrectedPdf({ copy, student, assignment, cls, settings }) {
   let doc;
   const hasPdf = copy.pdf instanceof Blob;
+  const vids = hasPdf ? listVideos(copy) : [];
+  const vidOf = new Map(vids.map(x => [x.it, x]));
+  const embed = videosToEmbed(vids);
   if (hasPdf) {
     const bytes = new Uint8Array(await copy.pdf.arrayBuffer());
     doc = await PDFDocument.load(bytes, { ignoreEncryption: true });
@@ -116,6 +181,10 @@ export async function buildCorrectedPdf({ copy, student, assignment, cls, settin
             const [px, py] = toPdf(it.x, it.y + ((k + 0.8) * size * 1.2) / vp.height);
             page.drawText(safe(ln), { x: px, y: py, size, font, color: hexToRgb(it.c) });
           });
+        } else if (it.t === 'video' && vidOf.has(it)) {
+          const x = vidOf.get(it);
+          const [px, py] = toPdf(it.x, it.y);
+          drawVideoBadge(doc, page, { x: px, y: py, size: 0.032 * vp.width, n: x.n, label: it.label, url: x.url, bold: boldFont, safe: safeBold });
         }
       }
     }
@@ -125,11 +194,22 @@ export async function buildCorrectedPdf({ copy, student, assignment, cls, settin
   }
 
   // correction libre (hors note) : pas de fiche d'évaluation, juste une page de commentaire s'il y en a un
-  if (!assignment.free || fullComment(copy) || !doc.getPageCount()) await addEvaluationPage(doc, { copy, student, assignment, cls, settings });
+  if (!assignment.free || fullComment(copy) || vids.length || !doc.getPageCount()) await addEvaluationPage(doc, { copy, student, assignment, cls, settings, vids, embed });
+  // vidéos pas en ligne : jointes au PDF (pièces jointes, icône trombone dans Acrobat Reader)
+  for (const x of vids) {
+    if (!x.file || !embed.has(x.file.id)) continue;
+    embed.delete(x.file.id);
+    await doc.attach(new Uint8Array(await x.file.blob.arrayBuffer()), x.file.name, {
+      mimeType: x.file.type || 'video/mp4',
+      description: `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''} (page ${x.page + 1})`,
+      creationDate: new Date(),
+      modificationDate: new Date(),
+    });
+  }
   return doc.save();
 }
 
-async function addEvaluationPage(doc, { copy, student, assignment, cls, settings }) {
+async function addEvaluationPage(doc, { copy, student, assignment, cls, settings, vids = [], embed = new Set() }) {
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
   const italic = await doc.embedFont(StandardFonts.HelveticaOblique);
@@ -256,6 +336,38 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
     text('Commentaire', { f: bold, size: 13 });
     y -= 2;
     rich(fullComment(copy), { size: 11.5, lh: 1.45 });
+  }
+
+  // Vidéos : QR code à scanner (copie imprimée) et lien cliquable
+  if (vids.length) {
+    y -= 10;
+    ensure(40);
+    text(vids.length > 1 ? 'Vidéos de correction' : 'Vidéo de correction', { f: bold, size: 13 });
+    y -= 4;
+    const Q = 74;
+    for (const x of vids) {
+      const lines = [];
+      const name = `Vidéo ${x.n}${x.it.label ? ' – ' + x.it.label : ''}`;
+      if (x.url) lines.push({ s: 'Scannez le QR code ou cliquez sur le lien :', c: grey }, { s: x.url, c: rgb(0.11, 0.3, 0.85), link: true });
+      else if (x.file && embed.has(x.file.id)) lines.push({ s: `Jointe à ce PDF : « ${x.file.name} ». Ouvrez le PDF avec Adobe Acrobat Reader, puis l’icône trombone (pièces jointes).`, c: grey });
+      else lines.push({ s: 'Vidéo non jointe à ce PDF : demandez-la à votre professeur.', c: grey });
+      const tx = x.url ? M + Q + 14 : M;
+      const maxW = W - M - tx;
+      const wrapped = lines.map(l => ({ ...l, w: wrapText(safe(l.s), font, 10, maxW) }));
+      const h = Math.max(x.url ? Q : 0, 18 + wrapped.reduce((t, l) => t + l.w.length * 13, 0)) + 12;
+      ensure(h);
+      if (x.url) drawQr(page, x.url, M, y, Q);
+      page.drawText(safe(name), { x: tx, y: y - 13, size: 11.5, font: bold, color: ink });
+      page.drawText(safe(`page ${x.page + 1}`), { x: tx + bold.widthOfTextAtSize(safe(name), 11.5) + 8, y: y - 13, size: 9.5, font, color: grey });
+      let ly = y - 32;
+      for (const l of wrapped)
+        for (const ln of l.w) {
+          page.drawText(ln, { x: tx, y: ly, size: 10, font, color: l.c });
+          if (l.link) addLink(doc, page, [tx, ly - 3, tx + font.widthOfTextAtSize(ln, 10), ly + 10], x.url);
+          ly -= 13;
+        }
+      y -= h;
+    }
   }
 }
 

@@ -7,6 +7,7 @@ import {
 } from './util.js';
 import { mountEditor } from './editor.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
+import { DRIVE_FILE, listVideos } from './video.js';
 import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
 import { distributeDialog, mailingsSection } from './distribute.js';
@@ -1324,6 +1325,7 @@ async function propagateGroup(a, gc) {
       status: gc.status,
       correctedAt: gc.correctedAt,
       annotations: JSON.parse(JSON.stringify(gc.annotations || {})),
+      videos: (gc.videos || []).map(v => ({ ...v })),
       pdf: gc.pdf || null,
       pdfRev: gc.pdf ? gc.pdfRev || null : null,
       fileName: gc.fileName || null,
@@ -1588,7 +1590,8 @@ async function sendDialog(a, cls, students, copies) {
         sendBtn.disabled = true;
         if (!later) {
           try {
-            await gmail.authorize(settings.googleClientId); // dans le clic : la fenêtre Google peut s'ouvrir
+            // dans le clic : la fenêtre Google peut s'ouvrir (Drive : vidéos de correction)
+            await gmail.authorize(settings.googleClientId, { scope: DRIVE_FILE });
           } catch (e) {
             sendBtn.disabled = false;
             return toast(e.message, 'error');
@@ -1824,8 +1827,8 @@ async function freeView(copyId) {
       if (!st.googleClientId) return toast('Reliez d’abord votre Gmail dédié (Réglages › Connexion Gmail).', 'error');
       if (c.sentAt && !(await confirmBox('Déjà envoyée', `Cette correction a déjà été envoyée le ${fmtDate(c.sentAt)}. L’envoyer de nouveau ?`, 'Renvoyer'))) return;
       try {
-        await gmail.authorize(st.googleClientId);
-        const b = busy('Envoi du mail…');
+        await gmail.authorize(st.googleClientId, { scope: DRIVE_FILE });
+        const b = busy(listVideos(c).some(x => x.file && !x.url) ? 'Envoi de la vidéo dans votre Google Drive, puis du mail…' : 'Envoi du mail…');
         try {
           await sched.sendNow(a, cls, s, c, st);
         } finally {
@@ -2286,7 +2289,7 @@ async function settingsView() {
       <h2>Modèle de mail</h2>
       <label class="field"><span>Objet</span><input class="input" id="mailSubject" value="${esc(s.mailSubject)}"></label>
       <label class="field"><span>Message</span><textarea class="input" id="mailBody" rows="9">${esc(s.mailBody)}</textarea></label>
-      <p class="muted small">Champs remplacés automatiquement : {prenom} {nom} {devoir} {classe} {note} {evaluation} {commentaire} {professeur}</p>
+      <p class="muted small">Champs remplacés automatiquement : {prenom} {nom} {devoir} {classe} {note} {evaluation} {commentaire} {professeur} {videos} (liens des vidéos de correction ; sans {videos}, ils sont ajoutés avant la formule de fin)</p>
     </section>
 
     <div class="row"><button class="btn primary" id="save">Enregistrer les réglages</button></div>
