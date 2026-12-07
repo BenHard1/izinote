@@ -3,7 +3,7 @@ import {
   esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName, membersOf,
   computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
-  busy, gridSections, isAverage, averageTop,
+  busy, gridSections, isAverage, averageTop, noteOn20, markOf,
 } from './util.js';
 import { mountEditor } from './editor.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -845,6 +845,29 @@ async function assignmentView(id) {
   const groups = a.groups || [];
   const groupOf = sid => groups.find(g => g.studentIds.includes(sid));
 
+  // Moyenne de la classe pour ce devoir : notes des fiches terminées, absents exclus, non rendus comptés 0
+  // (mêmes règles que la moyenne de l'élève). Affichée sur l'échelle du devoir.
+  const top = grid.mode === 'note' && grid.criteria.length ? (isAverage(grid) ? averageTop(grid) : +grid.scaleTo || grid.criteria.reduce((t, c) => t + (+c.max || 0), 0)) : 0;
+  const notes = top
+    ? students
+        .map(s => copyOf(s.id))
+        .filter(c => c && c.status === 'done')
+        .map(c => noteOn20(grid, c.evaluation))
+        .filter(v => v != null)
+        .map(v => (v * top) / 20)
+    : [];
+  const nAbsent = students.filter(s => markOf(copyOf(s.id)?.evaluation) === 'absent').length;
+  const classAvg = notes.length ? notes.reduce((t, v) => t + v, 0) / notes.length : null;
+  const r2 = v => Math.round(v * 100) / 100;
+  const avgBox = top
+    ? `<div class="sum-box avg-box"><span>Moyenne de la classe</span><b>${classAvg == null ? '–' : fmtNum(r2(classAvg))}<small> / ${fmtNum(top)}</small></b>
+        <span class="small">${
+          notes.length
+            ? `${top !== 20 ? `soit ${fmtNum(r2((classAvg * 20) / top))}/20 · ` : ''}min ${fmtNum(r2(Math.min(...notes)))} · max ${fmtNum(r2(Math.max(...notes)))} · ${notes.length} note${notes.length > 1 ? 's' : ''}`
+            : 'aucune note pour l’instant'
+        }${nAbsent ? ` · ${nAbsent} absent${nAbsent > 1 ? 's' : ''} (hors moyenne)` : ''}</span></div>`
+    : '';
+
   const studentRow = s => {
     const c = copyOf(s.id);
     const r = c ? computeResult(grid, c.evaluation) : null;
@@ -870,6 +893,7 @@ async function assignmentView(id) {
     ])}</div>
 
     <div class="summary">
+      ${avgBox}
       <div class="sum-box"><b>${done}/${students.length}</b><span>${isOral || isGroup || isExam ? 'évalués' : 'corrigées'}</span></div>
       <div class="sum-box"><b>${sent}</b><span>envoyées</span></div>
       <div class="sum-box grow"><span>${isSplit(a) ? `Note en ${grid.criteria.length} parties (${grid.criteria.map(c => `${esc(c.label)} /${fmtNum(c.max)}`).join(', ')}) : ${isAverage(grid) ? `moyenne sur ${fmtNum(averageTop(grid))}` : `somme${grid.scaleTo ? ' ramenée sur ' + grid.scaleTo : ''}`}` : `Grille : ${grid.criteria.length ? `${grid.mode === 'note' ? 'notation' + (grid.scaleTo ? ' sur ' + grid.scaleTo : '') : 'acquis / non acquis'}, ${grid.criteria.length} critère${grid.criteria.length > 1 ? 's' : ''}` : '<span class="warn">à créer</span>'}`}</span>
