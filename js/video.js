@@ -16,6 +16,10 @@ export const DRIVE_FILE = 'https://www.googleapis.com/auth/drive.file';
 export const MAX_EMBED = 18 * 1024 * 1024;
 
 export const isVideo = it => it && it.t === 'video';
+// .mov (iPhone, iPad, Mac) : souvent sans type reconnu par Android, d'où les extensions explicites
+export const VIDEO_ACCEPT = 'video/*,.mov,.qt,.mp4,.m4v,.webm,.3gp,.mkv,.avi,video/quicktime';
+const EXT_TYPES = { mov: 'video/quicktime', qt: 'video/quicktime', mp4: 'video/mp4', m4v: 'video/x-m4v', webm: 'video/webm', '3gp': 'video/3gpp', mkv: 'video/x-matroska', avi: 'video/x-msvideo' };
+const extOf = name => (String(name).match(/\.([a-z0-9]+)$/i) || [])[1]?.toLowerCase() || '';
 export const fmtSize = n => (n >= 1048576 ? (n / 1048576).toFixed(n >= 10485760 ? 0 : 1).replace('.', ',') + ' Mo' : Math.max(1, Math.round(n / 1024)) + ' ko');
 
 // Vidéos posées sur la copie, numérotées dans l'ordre de lecture (page, puis de haut en bas).
@@ -69,11 +73,11 @@ export async function addVideoDialog() {
   });
   if (choice === 'record') {
     if (canRecord) return recordVideo();
-    const files = await pickFiles({ accept: 'video/*', capture: true });
+    const files = await pickFiles({ accept: VIDEO_ACCEPT, capture: true });
     return files.length ? fromFile(files[0]) : null;
   }
   if (choice === 'file') {
-    const files = await pickFiles({ accept: 'video/*' });
+    const files = await pickFiles({ accept: VIDEO_ACCEPT });
     return files.length ? fromFile(files[0]) : null;
   }
   if (choice === 'link') {
@@ -102,7 +106,8 @@ export async function addVideoDialog() {
 }
 
 function fromFile(f) {
-  if (!/^video\//.test(f.type) && !/\.(mp4|webm|mov|m4v|3gp|mkv|avi)$/i.test(f.name)) {
+  const ext = extOf(f.name);
+  if (!/^video\//.test(f.type) && !EXT_TYPES[ext]) {
     toast('Ce fichier n’est pas une vidéo.', 'error');
     return null;
   }
@@ -110,7 +115,10 @@ function fromFile(f) {
     toast('Vidéo trop lourde (plus de 500 Mo). Raccourcissez-la ou filmez-la depuis IziNote.', 'error');
     return null;
   }
-  return { file: { id: uid(), name: f.name || 'video.mp4', type: f.type || 'video/mp4', size: f.size, blob: f } };
+  // type d'après l'extension si le navigateur ne le donne pas (cas fréquent des .mov sur Android)
+  const type = /^video\//.test(f.type) ? f.type : EXT_TYPES[ext] || 'video/mp4';
+  const blob = f.type === type ? f : new Blob([f], { type });
+  return { file: { id: uid(), name: f.name || 'video.' + (ext || 'mp4'), type, size: f.size, blob } };
 }
 
 // Enregistrement avec la caméra de la tablette, en qualité réduite (720p, ~1 Mbit/s : environ 8 Mo par minute)
@@ -262,7 +270,8 @@ export async function openVideo(entry) {
   let player = '';
   if (file && file.blob instanceof Blob) {
     src = URL.createObjectURL(file.blob);
-    player = `<video class="vid-player" controls playsinline src="${src}"></video>
+    player = `<video class="vid-player" controls playsinline src="${src}" onerror="this.nextElementSibling.hidden=false"></video>
+      <p class="muted small" hidden>⚠ Cette tablette ne sait pas lire ce format (fréquent pour les .mov d’iPhone en HEVC). La vidéo sera quand même envoyée : l’élève la regardera dans Google Drive, qui la convertit.</p>
       <p class="muted small">${esc(file.name)} · ${fmtSize(file.size || file.blob.size)}${file.url ? ` · publiée : <a href="${esc(file.url)}" target="_blank" rel="noopener">lien Drive</a>` : ' · sera publiée dans votre Google Drive à l’envoi'}</p>`;
   } else if (file) {
     player = `<p class="muted">La vidéo n’est pas encore arrivée sur cet appareil (synchronisation en cours ?).</p>`;
