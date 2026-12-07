@@ -124,7 +124,8 @@ export async function buildCorrectedPdf({ copy, student, assignment, cls, settin
     doc = await PDFDocument.create();
   }
 
-  await addEvaluationPage(doc, { copy, student, assignment, cls, settings });
+  // correction libre (hors note) : pas de fiche d'évaluation, juste une page de commentaire s'il y en a un
+  if (!assignment.free || fullComment(copy) || !doc.getPageCount()) await addEvaluationPage(doc, { copy, student, assignment, cls, settings });
   return doc.save();
 }
 
@@ -207,11 +208,11 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
     }
   };
 
-  text("Fiche d'évaluation", { f: bold, size: 20, color: accent, x: M + indent, maxW: W - 2 * M - indent - 120 });
+  text(assignment.free ? 'Correction' : "Fiche d'évaluation", { f: bold, size: 20, color: accent, x: M + indent, maxW: W - 2 * M - indent - 120 });
   y -= 6;
   text(assignment.title || 'Devoir', { f: bold, size: 14, x: M + indent, maxW: W - 2 * M - indent - 120 });
   text(`${studentName(student)}${cls ? ' · ' + cls.name : ''}`, { size: 12, color: grey, x: M + indent });
-  text(`Évalué le ${fmtDate(copy.correctedAt || Date.now())}${settings.teacherName ? ' par ' + settings.teacherName : ''}`, { size: 10, color: grey, x: M + indent });
+  text(`${assignment.free ? 'Corrigé' : 'Évalué'} le ${fmtDate(copy.correctedAt || Date.now())}${settings.teacherName ? ' par ' + settings.teacherName : ''}`, { size: 10, color: grey, x: M + indent });
   y -= 14;
 
   const grid = assignment.grid;

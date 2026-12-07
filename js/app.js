@@ -38,6 +38,7 @@ const routes = [
   [/^archives\/(\w+)$/, archivesView],
   [/^bibliotheque$/, libraryView],
   [/^corriger\/(\w+)\/(\w+)$/, correctView],
+  [/^libre\/(\w+)$/, freeView],
   [/^grille\/(devoir|modele)\/(\w+)$/, gridView],
   [/^grilles$/, gridsView],
   [/^reglages$/, settingsView],
@@ -582,6 +583,7 @@ async function studentView(id, semParam) {
     }
   }
   const groupName = a => (a.groups || []).find(g => g.studentIds.includes(id))?.name;
+  const frees = (await db.by('copies', 'studentId', id)).filter(c => c.free).sort((x, y) => (y.date || '').localeCompare(x.date || '') || (y.createdAt || 0) - (x.createdAt || 0));
   view.innerHTML = `<div class="page-wrap">
     ${crumbs([...(await chain({ cls })), { label: studentName(s) }])}
     <div class="page-head"><h1>${esc(studentName(s))}</h1>
@@ -618,7 +620,46 @@ async function studentView(id, semParam) {
             .join('')}</div>`
         : ''
     }
+    <div class="sec-head" style="margin-top:24px"><h2>Corrections libres <small>(hors note)</small></h2><button class="btn primary" id="addFree">+ Corriger un document</button></div>
+    <p class="muted small">Un document à annoter pour cet élève sans le rattacher à une évaluation : pas de grille ni de note, il ne compte dans aucune moyenne.</p>
+    ${
+      frees.length
+        ? `<div class="list">${frees
+            .map(
+              c => `<div class="list-item"><a class="li-main" href="#/libre/${c.id}"><b>${esc(c.title || 'Document')}</b>
+              <small>${c.date ? esc(shortDate(new Date(c.date))) + ' · ' : ''}${c.sentAt ? 'envoyée le ' + esc(fmtDate(c.sentAt)) : c.status === 'done' ? 'corrigée' : c.pdf ? 'à corriger' : 'pas de document'}</small>
+              ${c.comment ? `<small class="comment-snip">« ${esc(toPlain(c.comment).slice(0, 140))}${c.comment.length > 140 ? '…' : ''} »</small>` : ''}</a>
+              <div class="row"><button class="icon-btn" data-free-edit="${c.id}" title="Renommer">✎</button><button class="icon-btn" data-free-del="${c.id}" title="Supprimer">🗑</button></div></div>`
+            )
+            .join('')}</div>`
+        : '<p class="muted">Aucune correction libre pour le moment.</p>'
+    }
   </div>`;
+  $('#addFree').onclick = () => addFreeCorrection(s);
+  $$('[data-free-edit]').forEach(
+    b =>
+      (b.onclick = async () => {
+        const c = frees.find(x => x.id === b.dataset.freeEdit);
+        const v = await form('Modifier la correction libre', [
+          { name: 'title', label: 'Titre', value: c.title, required: true },
+          { name: 'date', label: 'Date', type: 'date', value: c.date || '' },
+        ]);
+        if (!v) return;
+        Object.assign(c, v);
+        await db.put('copies', c);
+        router();
+      })
+  );
+  $$('[data-free-del]').forEach(
+    b =>
+      (b.onclick = async () => {
+        const c = frees.find(x => x.id === b.dataset.freeDel);
+        if (await confirmBox('Supprimer la correction', `Supprimer « ${c.title || 'Document'} » et ses annotations ?`, 'Supprimer', true)) {
+          await db.del('copies', c.id);
+          router();
+        }
+      })
+  );
   $('#edit').onclick = () => editStudent(s, s.classId);
   $('#pdf').onclick = () => {
     const b = busy('Création du récap PDF…');
@@ -1716,6 +1757,88 @@ async function correctView(assignmentId, studentId) {
       }
     },
   };
+  view.innerHTML = '';
+  cleanup = await mountEditor(view, ctx);
+}
+
+// ---------------- Correction libre (hors note) ----------------
+// Un document corrigé pour un élève sans être rattaché à une évaluation : rangé avec ses copies
+// (sans assignmentId), il n'apparaît dans aucune évaluation, aucune moyenne ni aucun export de notes.
+async function addFreeCorrection(s) {
+  const v = await form('Corriger un document (hors note)', [
+    { name: 'title', label: 'Titre', required: true, placeholder: 'Ex. Brouillon de rapport, exercice d’entraînement' },
+    { name: 'date', label: 'Date', type: 'date', value: new Date().toISOString().slice(0, 10) },
+  ], 'Choisir le document');
+  if (!v) return;
+  const files = await pickFiles({ accept: ACCEPT_DOCS, multiple: true });
+  if (!files.length) return;
+  const copy = { studentId: s.id, free: true, title: v.title, date: v.date, annotations: {}, evaluation: {}, comment: '', status: 'todo', createdAt: Date.now() };
+  try {
+    await attachPdf(copy, files);
+    go('#/libre/' + copy.id);
+  } catch (e) {
+    console.error(e);
+    toast(e.message, 'error');
+  }
+}
+
+async function freeView(copyId) {
+  const copy = await db.get('copies', copyId);
+  if (!copy || !copy.free) return go('#/');
+  const s = await db.get('students', copy.studentId);
+  if (!s) return go('#/');
+  const cls = await db.get('classes', s.classId);
+  const settings = await db.getSettings();
+  // évaluation « fictive » sans grille : on réutilise l'écran de correction et l'export PDF
+  const a = { id: 'libre', title: copy.title || 'Document', kind: 'libre', free: true, grid: null, classId: s.classId };
+  document.body.classList.add('fullscreen');
+  const ctx = {
+    copy,
+    student: s,
+    assignment: a,
+    cls,
+    settings,
+    kind: 'libre',
+    free: true,
+    members: [],
+    order: [s.id],
+    exit: () => go('#/etudiant/' + s.id),
+    goto: () => {},
+    editGrid: () => {},
+    save: c => db.put('copies', c),
+    importPdf: async (append = false) => {
+      const files = await pickFiles({ accept: ACCEPT_DOCS, multiple: true });
+      if (!files.length) return;
+      try {
+        await attachPdf(copy, files, append);
+        router();
+      } catch (e) {
+        console.error(e);
+        toast(e.message, 'error');
+      }
+    },
+    saveSettings: st => db.saveSettings(st),
+    sendMail: async c => {
+      if (!s.email) return toast(`${studentName(s)} n’a pas d’adresse e-mail.`, 'error');
+      const st = await db.getSettings();
+      if (!st.googleClientId) return toast('Reliez d’abord votre Gmail dédié (Réglages › Connexion Gmail).', 'error');
+      if (c.sentAt && !(await confirmBox('Déjà envoyée', `Cette correction a déjà été envoyée le ${fmtDate(c.sentAt)}. L’envoyer de nouveau ?`, 'Renvoyer'))) return;
+      try {
+        await gmail.authorize(st.googleClientId);
+        const b = busy('Envoi du mail…');
+        try {
+          await sched.sendNow(a, cls, s, c, st);
+        } finally {
+          b.done();
+        }
+        toast(`Correction envoyée à ${studentName(s)}`, 'success');
+      } catch (e) {
+        console.error(e);
+        toast(e.message, 'error');
+      }
+    },
+  };
+  gmail.loadGis().catch(() => {});
   view.innerHTML = '';
   cleanup = await mountEditor(view, ctx);
 }

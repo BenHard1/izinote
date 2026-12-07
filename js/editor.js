@@ -64,12 +64,12 @@ export async function mountEditor(root, ctx) {
   root.innerHTML = `
   <div class="editor ${st.panelOpen || !(copy.pdf instanceof Blob) ? 'panel-open' : ''} ${copy.pdf instanceof Blob ? '' : 'no-doc'}">
     <div class="ed-top">
-      <button class="icon-btn" data-act="back" title="Retour au devoir">←</button>
-      <div class="ed-title"><b>${esc(studentName(student))}</b>${(student.memberNames || []).length ? `<small class="ed-members" title="${esc(student.memberNames.join(', '))}">${esc(student.memberNames.join(', '))}</small>` : ''}<small>${esc(assignment.title)} · ${idx + 1}/${ctx.order.length}</small></div>
-      <button class="icon-btn" data-act="prev" ${prevId ? '' : 'disabled'} title="Étudiant précédent">‹</button>
-      <button class="icon-btn" data-act="next" ${nextId ? '' : 'disabled'} title="Étudiant suivant">›</button>
+      <button class="icon-btn" data-act="back" title="${ctx.free ? 'Retour à la fiche de l’élève' : 'Retour au devoir'}">←</button>
+      <div class="ed-title"><b>${esc(studentName(student))}</b>${(student.memberNames || []).length ? `<small class="ed-members" title="${esc(student.memberNames.join(', '))}">${esc(student.memberNames.join(', '))}</small>` : ''}<small>${esc(assignment.title)} · ${ctx.free ? 'correction libre, hors note' : `${idx + 1}/${ctx.order.length}`}</small></div>
+      ${ctx.free ? '' : `<button class="icon-btn" data-act="prev" ${prevId ? '' : 'disabled'} title="Étudiant précédent">‹</button>
+      <button class="icon-btn" data-act="next" ${nextId ? '' : 'disabled'} title="Étudiant suivant">›</button>`}
       ${(ctx.kind === 'oral' || ctx.kind === 'groupe') ? '<button class="icon-btn" data-act="timer" title="Chronomètre">⏱</button>' : ''}
-      <button class="btn small" data-act="panel">📝 Évaluation</button>
+      <button class="btn small" data-act="panel">${ctx.free ? '📝 Commentaire' : '📝 Évaluation'}</button>
     </div>
     <div class="ed-tools">
       <div class="tool-group">
@@ -1128,16 +1128,20 @@ export async function mountEditor(root, ctx) {
       gridHtml = `${markBar}<p class="mark-note">${mark === 'absent' ? 'Élève absent : pas de note, l’évaluation ne compte pas dans sa moyenne.' : 'Devoir non rendu : note de 0, qui compte dans la moyenne.'} Touchez à nouveau le bouton pour annuler.</p>`;
     else gridHtml = markBar + gridHtml;
     const fold = prefs.fold || {};
+    // correction libre : ni grille, ni note, ni absent / non rendu
+    const evalSec = ctx.free
+      ? `<div class="panel-sec"><p class="muted small">Correction libre : pas de note ni de grille, elle ne compte dans aucune moyenne. Annotez le document et ajoutez un commentaire si vous le souhaitez.</p></div>`
+      : null;
     const foldBtn = (key, title) =>
       `<button class="fold-btn" data-p="fold" data-k="${key}" aria-expanded="${!fold[key]}" title="${fold[key] ? 'Ouvrir' : 'Fermer'}"><span class="fold-arrow">▾</span><h3>${title}</h3></button>`;
     panel.innerHTML = `
-      <div class="panel-sec ${fold.eval ? 'folded' : ''}">
+      ${evalSec || `<div class="panel-sec ${fold.eval ? 'folded' : ''}">
         <div class="panel-head">
           ${foldBtn('eval', 'Évaluation')}
           ${res.short ? `<span class="score ${res.complete ? '' : 'partial'}">${esc(res.short)}</span>` : ''}
         </div>
         <div class="fold-body">${gridHtml}</div>
-      </div>
+      </div>`}
       ${student.isGroup ? '<div class="two-col">' : ''}
       <div class="panel-sec private-sec ${fold.notes ? 'folded' : ''}">
         <div class="panel-head">
@@ -1172,6 +1176,7 @@ export async function mountEditor(root, ctx) {
         ${nextId ? `<button class="btn block" data-p="next">Étudiant suivant →</button>` : ''}
         ${copy.pdf ? `<button class="btn ghost block" data-p="adddoc">📎 Ajouter un document</button>` : `<button class="btn ghost block" data-p="adddoc">📎 Joindre un document</button>`}
         <button class="btn ghost block" data-p="pdf">⬇ Télécharger le PDF corrigé</button>
+        ${ctx.sendMail ? `<button class="btn ghost block" data-p="mail">✉ Envoyer à l’élève${copy.sentAt ? ' (déjà envoyé)' : ''}</button>` : ''}
       </div>`;
     const ta = $('#comment', panel);
     ta.addEventListener('input', () => {
@@ -1386,6 +1391,15 @@ export async function mountEditor(root, ctx) {
       }
       case 'next':
         return ctx.goto(nextId);
+      case 'mail':
+        await ctx.save(copy);
+        b.disabled = true;
+        try {
+          await ctx.sendMail(copy);
+        } finally {
+          b.disabled = false;
+        }
+        return renderPanel();
       case 'adddoc':
         await ctx.save(copy);
         return ctx.importPdf(true);
