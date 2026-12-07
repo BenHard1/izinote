@@ -4,7 +4,7 @@ import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
 import { BUILTIN_STAMPS, STAMP_SIZES, IMAGE_SCALE, drawStampCanvas, stampBoxCss, preloadImage } from './stamps.js';
-import { addVideoDialog, openVideo, listVideos, pruneVideos, publishVideos } from './video.js';
+import { addVideoDialog, addLooseVideo, openVideo, listVideos, pruneVideos, publishVideos } from './video.js';
 
 const COLORS = ['#d62828', '#1f8a3a', '#1d4ed8', '#111111'];
 const HL_COLORS = ['#ffd60a', '#7ee081', '#7cc6fe', '#ff9ecd'];
@@ -1261,20 +1261,14 @@ export async function mountEditor(root, ctx) {
         ${speechSupported ? '<p class="muted small">Dictée : dites « virgule », « point », « à la ligne ».</p>' : '<p class="muted small">Dictée indisponible dans ce navigateur : utilisez Chrome, ou le micro du clavier Samsung.</p>'}
         </div>
       </div>
-      <div class="panel-sec ${fold.videos ? 'folded' : ''}">
-        <div class="panel-head">${foldBtn('videos', '🎬 Vidéos')}${fold.videos && listVideos(copy).length ? `<span class="muted small">${listVideos(copy).length}</span>` : ''}</div>
-        <div class="fold-body">
-        ${listVideos(copy).map(x => `<button type="button" class="btn small block vid-row" data-p="vplay" data-n="${x.n}">▶ Vidéo ${x.n}${x.it.label ? ' – ' + esc(x.it.label) : ''}<small class="muted">${x.page >= 0 ? ` · page ${x.page + 1}` : x.url && !x.file ? ' · lien' : ''}</small></button>`).join('')}
-        <button type="button" class="btn ghost small block" data-p="vadd">＋ Ajouter une vidéo${student.isGroup ? ' pour le groupe' : ''}</button>
-        <p class="muted small">${copy.pdf instanceof Blob ? 'Pour placer une vidéo à un endroit précis de la copie, utilisez l’outil 🎬 puis touchez la page. ' : ''}L’élève la retrouve dans son PDF corrigé (lien et QR code) et dans le mail.</p>
-        </div>
-      </div>
       ${student.isGroup ? '</div>' : ''}
       ${memberHtml && !mark ? `<div class="panel-sec ${fold.members ? 'folded' : ''}"><div class="panel-head">${foldBtn('members', 'Commentaires individuels')}</div><div class="fold-body">${memberHtml}</div></div>` : ''}
       <div class="panel-sec actions">
         <button class="btn ${copy.status === 'done' ? 'success' : 'primary'} block" data-p="done">${ctx.kind === 'controle' ? (copy.status === 'done' ? '✓ Note validée' : 'Valider la note') : copy.status === 'done' ? '✓ Copie corrigée' : 'Marquer comme corrigée'}</button>
         ${nextId ? `<button class="btn block" data-p="next">Étudiant suivant →</button>` : ''}
-        ${copy.pdf ? `<button class="btn ghost block" data-p="adddoc">📎 Ajouter un document</button>` : `<button class="btn ghost block" data-p="adddoc">📎 Joindre un document</button>`}
+        ${listVideos(copy).map(x => `<button type="button" class="btn small block vid-row" data-p="vplay" data-n="${x.n}">▶ Vidéo ${x.n}${x.it.label ? ' – ' + esc(x.it.label) : ''}<small class="muted">${x.page >= 0 ? ` · page ${x.page + 1}` : x.file ? ' · ' + esc(x.file.name) : ' · lien'}</small></button>`).join('')}
+        <button class="btn ghost block" data-p="adddoc">📎 ${copy.pdf ? 'Ajouter' : 'Joindre'} un document ou une vidéo</button>
+        <div class="vid-add-row"><button type="button" class="btn ghost small" data-p="vrec">🎥 Filmer une vidéo</button><button type="button" class="btn ghost small" data-p="vlink">🔗 Lien vers une vidéo</button></div>
         <button class="btn ghost block" data-p="pdf">⬇ Télécharger le PDF corrigé</button>
         ${ctx.sendMail ? `<button class="btn ghost block" data-p="mail">✉ Envoyer à l’élève${copy.sentAt ? ' (déjà envoyé)' : ''}</button>` : ''}
       </div>`;
@@ -1343,19 +1337,14 @@ export async function mountEditor(root, ctx) {
     if (!b) return;
     const cid = b.dataset.c;
     switch (b.dataset.p) {
-      case 'vadd': {
-        const r = await addVideoDialog();
+      case 'vrec':
+      case 'vlink': {
+        const r = await addVideoDialog(b.dataset.p === 'vrec' ? 'record' : 'link');
         if (!r || destroyed) return;
-        const item = { t: 'video', label: '' };
-        if (r.file) {
-          copy.videos = copy.videos || [];
-          copy.videos.push(r.file);
-          item.v = r.file.id;
-        } else item.url = r.url;
-        (copy.looseVideos = copy.looseVideos || []).push(item);
+        addLooseVideo(copy, r);
         changed();
         renderPanel();
-        toast('Vidéo ajoutée. Touchez-la dans la liste pour la regarder ou lui donner un titre.', 'success');
+        toast('Vidéo jointe. Touchez-la dans la liste pour la regarder ou lui donner un titre.', 'success');
         return;
       }
       case 'vplay': {

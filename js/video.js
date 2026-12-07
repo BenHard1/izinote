@@ -57,10 +57,22 @@ const ytId = url => {
 export const isUrl = s => /^https?:\/\/[^\s]+\.[^\s]+/i.test(String(s || '').trim());
 
 // ---------- Ajouter une vidéo ----------
+// Ajoute une vidéo « sans page » à la copie (jointe comme un document)
+export function addLooseVideo(copy, r) {
+  const item = { t: 'video', label: '' };
+  if (r.file) {
+    (copy.videos = copy.videos || []).push(r.file);
+    item.v = r.file.id;
+  } else item.url = r.url;
+  (copy.looseVideos = copy.looseVideos || []).push(item);
+  return item;
+}
+
 // Renvoie { file: { id, name, type, size, blob } } ou { url } ou null.
-export async function addVideoDialog() {
+// only : 'record' ou 'link' pour aller directement à ce choix
+export async function addVideoDialog(only) {
   const canRecord = !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder);
-  const choice = await modal({
+  const choice = only || await modal({
     title: 'Ajouter une vidéo',
     body: `<p class="muted small">L’élève la regarde depuis son PDF corrigé (pastille ▶ cliquable et QR code sur la fiche).</p>
       <div class="vid-choices">
@@ -106,19 +118,23 @@ export async function addVideoDialog() {
 }
 
 function fromFile(f) {
+  try {
+    return { file: videoRecord(f) };
+  } catch (e) {
+    toast(e.message, 'error');
+    return null;
+  }
+}
+
+// Fichier vidéo -> { id, name, type, size, blob } (lance une erreur si ce n'est pas une vidéo ou si elle est trop lourde)
+export function videoRecord(f) {
   const ext = extOf(f.name);
-  if (!/^video\//.test(f.type) && !EXT_TYPES[ext]) {
-    toast('Ce fichier n’est pas une vidéo.', 'error');
-    return null;
-  }
-  if (f.size > 500 * 1048576) {
-    toast('Vidéo trop lourde (plus de 500 Mo). Raccourcissez-la ou filmez-la depuis IziNote.', 'error');
-    return null;
-  }
+  if (!/^video\//.test(f.type) && !EXT_TYPES[ext]) throw new Error(`« ${f.name} » n’est pas une vidéo.`);
+  if (f.size > 500 * 1048576) throw new Error(`« ${f.name} » : vidéo trop lourde (plus de 500 Mo). Raccourcissez-la ou filmez-la depuis IziNote.`);
   // type d'après l'extension si le navigateur ne le donne pas (cas fréquent des .mov sur Android)
   const type = /^video\//.test(f.type) ? f.type : EXT_TYPES[ext] || 'video/mp4';
   const blob = f.type === type ? f : new Blob([f], { type });
-  return { file: { id: uid(), name: f.name || 'video.' + (ext || 'mp4'), type, size: f.size, blob } };
+  return { id: uid(), name: f.name || 'video.' + (ext || 'mp4'), type, size: f.size, blob };
 }
 
 // Enregistrement avec la caméra de la tablette, en qualité réduite (720p, ~1 Mbit/s : environ 8 Mo par minute)

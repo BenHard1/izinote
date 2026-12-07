@@ -7,7 +7,7 @@ import {
 } from './util.js';
 import { mountEditor } from './editor.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
-import { DRIVE_FILE, listVideos } from './video.js';
+import { DRIVE_FILE, listVideos, videoRecord, addLooseVideo } from './video.js';
 import * as gmail from './gmail.js';
 import * as sched from './schedule.js';
 import { distributeDialog, mailingsSection } from './distribute.js';
@@ -21,7 +21,7 @@ import * as lib from './library.js';
 import { relayScript } from './relayscript.js';
 import { classData, average, semesterOf, exportClassXlsx, studentRecapPdf } from './reports.js';
 import { readGridFile } from './gridimport.js';
-import { ACCEPT_DOCS, checkSupported, filesToPdfBlob } from './convert.js';
+import { ACCEPT_DOCS, checkSupported, filesToPdfBlob, isVideoFile } from './convert.js';
 import * as sync from './sync.js';
 
 window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
@@ -1343,11 +1343,19 @@ async function getOrCreateCopy(assignmentId, studentId) {
 
 // Ajoute un ou plusieurs documents (PDF, Word .docx, photos) à une copie.
 // append = true : les pages sont ajoutées à la suite (les annotations existantes sont gardées).
+// Les vidéos (dont .mov) sont jointes à la copie comme vidéos de correction, à côté du document.
 async function attachPdf(copy, files, append = false) {
   files = Array.isArray(files) ? files : [files];
+  const videos = files.filter(isVideoFile).map(videoRecord);
+  files = files.filter(f => !isVideoFile(f));
   for (const f of files) {
     const err = checkSupported(f);
     if (err) throw new Error(err);
+  }
+  for (const file of videos) addLooseVideo(copy, { file });
+  if (!files.length) {
+    if (videos.length) await db.put('copies', copy);
+    return;
   }
   const b = busy('Préparation du document…');
   try {
@@ -1388,7 +1396,7 @@ async function uploadFor(a, s, existing) {
   if (!files.length) return;
   try {
     await attachPdf(existing || (await getOrCreateCopy(a.id, s.id)), files, append);
-    toast(files.length > 1 ? `${files.length} documents ajoutés` : 'Copie importée', 'success');
+    toast(files.length > 1 ? `${files.length} documents ajoutés` : isVideoFile(files[0]) ? 'Vidéo ajoutée' : 'Copie importée', 'success');
     router();
   } catch (e) {
     console.error(e);
@@ -1416,7 +1424,7 @@ async function bulkImport(a, students, copies) {
   // champ de recherche (avec suggestions) plutôt qu'une longue liste déroulante
   const names = new Map(students.map(x => [normalize(studentName(x)), x.id]));
   const pick = s => `<input class="input" type="search" list="dl-import-students" value="${s ? esc(studentName(s)) : ''}" placeholder="🔍 Élève (vide = ne pas importer)" autocomplete="off">`;
-  const icon = f => (/\.docx$/i.test(f.name) ? '📝' : /^image\//.test(f.type) ? '🖼' : '📄');
+  const icon = f => (isVideoFile(f) ? '🎬' : /\.docx$/i.test(f.name) ? '📝' : /^image\//.test(f.type) ? '🖼' : '📄');
   let mapping = null,
     append = true;
   const hasExisting = copies.some(c => c.pdf);

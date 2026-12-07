@@ -4,8 +4,10 @@ import { loadScript } from './util.js';
 
 const { PDFDocument } = window.PDFLib;
 
+// les vidéos (dont .mov) sont acceptées aussi : elles sont jointes à la copie comme vidéos de correction (video.js)
 export const ACCEPT_DOCS =
-  'application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*';
+  'application/pdf,.pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,image/*,video/*,.mov,.qt,.mp4,.m4v,.webm,.3gp,.mkv,.avi,video/quicktime';
+export const isVideoFile = f => /^video\//.test(f.type) || /\.(mov|qt|mp4|m4v|webm|3gp|mkv|avi)$/i.test(f.name);
 
 const isPdf = f => /pdf$/i.test(f.type) || /\.pdf$/i.test(f.name);
 const isDocx = f => /\.docx$/i.test(f.name) || /wordprocessingml/.test(f.type);
@@ -14,7 +16,7 @@ const isImage = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|gif|bmp)
 export function checkSupported(f) {
   if (isPdf(f) || isDocx(f) || isImage(f)) return null;
   if (/\.(doc|odt|rtf|pages)$/i.test(f.name)) return `« ${f.name} » : ce format n'est pas lu directement. Enregistrez-le en .docx ou en PDF depuis Word.`;
-  return `« ${f.name} » n'est ni un PDF, ni un fichier Word (.docx), ni une photo.`;
+  return `« ${f.name} » n'est ni un PDF, ni un fichier Word (.docx), ni une photo, ni une vidéo.`;
 }
 
 // Word (.docx) -> pages en image -> PDF
