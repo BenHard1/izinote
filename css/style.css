@@ -168,6 +168,9 @@ a.list-item:hover, .li-main:hover b { color: var(--primary); }
 .tag.done { background: var(--success-soft); color: var(--success); }
 .tag.doing { background: var(--doing-soft); color: var(--doing); }
 .list-item.doing { box-shadow: inset 4px 0 0 var(--doing); background: color-mix(in srgb, var(--doing-soft) 45%, transparent); }
+.abs-btn { color: var(--muted); }
+.abs-btn.on { background: var(--danger-soft); border-color: var(--danger); color: var(--danger); font-weight: 600; }
+.list-item.absent .li-main b { opacity: 0.6; }
 .tag.sent { background: var(--primary-soft); color: var(--primary); }
 .score { display: inline-block; padding: 3px 10px; border-radius: 8px; background: var(--primary-soft); color: var(--primary); font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .score.partial { background: var(--surface-2); color: var(--muted); }

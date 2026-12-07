@@ -849,10 +849,12 @@ async function assignmentView(id) {
     const c = copyOf(s.id);
     const r = c ? computeResult(grid, c.evaluation) : null;
     const g = groupOf(s.id);
-    return `<div class="list-item${inProgress(c) ? ' doing' : ''}">
+    const absent = !!(c && c.evaluation && c.evaluation._mark === 'absent');
+    return `<div class="list-item${inProgress(c) ? ' doing' : ''}${absent ? ' absent' : ''}">
       <a class="li-main" href="#/corriger/${id}/${s.id}"><b>${esc(studentName(s))}</b><small>${statusLabel(c, a)}${g ? ' · 👥 ' + esc(g.name) + (c && c.override ? ' (note individualisée)' : '') : ''}${c && c.fileName ? ' · ' + esc(c.fileName) : ''}</small></a>
       <div class="li-side row">
-        ${r && r.short && (c.status === 'done' || Object.keys(c.evaluation || {}).length) ? `<span class="score ${c.status === 'done' ? '' : 'partial'}">${esc(r.short)}</span>` : ''}
+        ${!absent && r && r.short && (c.status === 'done' || Object.keys(c.evaluation || {}).length) ? `<span class="score ${c.status === 'done' ? '' : 'partial'}">${esc(r.short)}</span>` : ''}
+        <button class="btn small abs-btn${absent ? ' on' : ''}" data-abs="${s.id}" aria-pressed="${absent}" title="${absent ? 'Retirer « Absent »' : 'Marquer absent : pas de note, hors moyenne'}">🚫 Absent</button>
         ${isOral || isGroup ? '' : `<button class="icon-btn" data-up="${s.id}" title="${c && c.pdf ? 'Remplacer le PDF' : 'Importer le PDF'}">📎</button>`}
         <a class="btn small ${c && c.status === 'done' ? '' : (c && c.pdf) || isOral || isExam ? 'primary' : ''}" href="#/corriger/${id}/${s.id}">${c && c.status === 'done' ? 'Revoir' : inProgress(c) ? 'Reprendre' : isExam ? 'Noter' : isOral || isGroup ? 'Évaluer' : 'Corriger'}</a>
       </div></div>`;
@@ -933,6 +935,7 @@ async function assignmentView(id) {
   if ($('#timer')) $('#timer').onclick = () => openTimer();
   if ($('#gradeList')) $('#gradeList').onclick = () => openGradeList(a, students, copies, () => router());
   if ($('#splitParts')) $('#splitParts').onclick = () => partsDialog(a, copies);
+  $$('[data-abs]').forEach(b => (b.onclick = () => toggleAbsent(a, students.find(s => s.id === b.dataset.abs), copyOf(b.dataset.abs), groupOf(b.dataset.abs))));
   $$('[data-up]').forEach(b => (b.onclick = () => uploadFor(a, students.find(s => s.id === b.dataset.up), copyOf(b.dataset.up))));
   $('#send').onclick = () => sendDialog(a, cls, students, copies);
   $('#dlAll').onclick = () => downloadAll(a, cls, students, copies);
@@ -1003,6 +1006,37 @@ async function assignmentView(id) {
       go('#/classe/' + cls.id);
     }
   };
+}
+
+// Bascule « Absent » depuis la liste du devoir, sans ouvrir la fiche : même statut que le bouton
+// 🚫 Absent de la fiche (evaluation._mark), donc pas de note et hors moyenne. La saisie déjà faite est gardée.
+async function toggleAbsent(a, s, existing, g) {
+  if (!s) return;
+  const c = existing || (await getOrCreateCopy(a.id, s.id));
+  c.evaluation = c.evaluation || {};
+  const on = c.evaluation._mark !== 'absent';
+  if (on) {
+    c.evaluation._mark = 'absent';
+    if (g) c.memberMark = 'absent'; // membre d'un groupe : la note du groupe ne lui est plus reportée
+    if (c.status !== 'done') {
+      c.status = 'done';
+      c.correctedAt = Date.now();
+      c.markedDone = true;
+    }
+  } else {
+    delete c.evaluation._mark;
+    if (c.status === 'done' && (c.markedDone || c.memberMark)) c.status = 'todo';
+    delete c.markedDone;
+    delete c.memberMark;
+  }
+  await db.put('copies', c);
+  // membre d'un groupe qui n'est plus absent : il reprend l'évaluation du groupe
+  if (!on && g) {
+    const gc = (await db.by('copies', 'assignmentId', a.id)).find(x => x.studentId === 'g_' + g.id);
+    if (gc) await propagateGroup(a, gc);
+  }
+  toast(on ? `${studentName(s)} : absent ✓` : `${studentName(s)} : n’est plus absent`, on ? 'success' : '');
+  router();
 }
 
 // Copie d'une évaluation dans d'autres classes : titre, type, matière, date, grille, consignes, documents
