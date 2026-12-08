@@ -102,6 +102,7 @@ export async function mountEditor(root, ctx) {
     <div class="ed-main">
       <div class="ed-scroll"><div class="ed-pages"><div class="loading">Chargement de la copie…</div></div></div>
       <div class="ed-resizer" title="Glisser pour agrandir ou réduire le panneau"><span></span></div>
+      <button class="panel-tab" data-act="panel" title="Afficher ou masquer ${ctx.free ? 'le commentaire' : 'la grille et le commentaire'}"><span class="pt-open">‹</span><span class="pt-closed">›</span><span class="pt-label">${ctx.free ? 'Commentaire' : 'Grille · commentaire'}</span></button>
       <aside class="ed-panel"></aside>
     </div>
   </div>`;
