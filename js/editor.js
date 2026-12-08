@@ -1,9 +1,10 @@
 // Écran de correction : affichage du PDF, annotation au stylet, grille, commentaire (écrit ou dicté).
-import { esc, $, $$, modal, toast, busy, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE } from './util.js';
+import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE } from './util.js';
 import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
 import { BUILTIN_STAMPS, STAMP_SIZES, IMAGE_SCALE, drawStampCanvas, stampBoxCss, preloadImage } from './stamps.js';
+import { ensureParts, applyParts, moveItem } from './parts.js';
 import { addVideoDialog, addLooseVideo, openVideo, listVideos, pruneVideos, publishVideos } from './video.js';
 
 const COLORS = ['#d62828', '#1f8a3a', '#1d4ed8', '#111111'];
@@ -433,6 +434,7 @@ export async function mountEditor(root, ctx) {
     try {
       const data = new Uint8Array(await copy.pdf.arrayBuffer());
       pdf = await window.pdfjsLib.getDocument({ data }).promise;
+      await ensureParts(copy, pdf.numPages);
       pagesEl.innerHTML = '';
       for (let i = 0; i < pdf.numPages; i++) {
         const pg = await pdf.getPage(i + 1);
@@ -1104,6 +1106,47 @@ export async function mountEditor(root, ctx) {
       })
       .join('');
   }
+  // Liste des documents et vidéos joints : changer l'ordre (↑ ↓) ou supprimer (🗑)
+  function docListHtml() {
+    const parts = copy.pdf instanceof Blob ? copy.parts || [] : [];
+    const vids = listVideos(copy);
+    const loose = copy.looseVideos || [];
+    if (!parts.length && !vids.length) return '';
+    let pg = 0;
+    const arrows = (kind, i, n) =>
+      `<button type="button" class="icon-btn" data-p="${kind}up" data-i="${i}" ${i ? '' : 'disabled'} title="Monter">↑</button><button type="button" class="icon-btn" data-p="${kind}down" data-i="${i}" ${i < n - 1 ? '' : 'disabled'} title="Descendre">↓</button><button type="button" class="icon-btn" data-p="${kind}del" data-i="${i}" title="Supprimer">🗑</button>`;
+    const docRows = parts
+      .map((p, i) => {
+        const from = pg + 1;
+        pg += p.pages;
+        return `<div class="doc-row"><span class="doc-name">📄 ${esc(p.name)}<small class="muted">${p.pages > 1 ? `pages ${from} à ${pg}` : `page ${from}`}</small></span>${parts.length > 1 ? arrows('doc', i, parts.length) : `<button type="button" class="icon-btn" data-p="docdel" data-i="${i}" title="Supprimer">🗑</button>`}</div>`;
+      })
+      .join('');
+    const vidRows = vids
+      .map(x => {
+        const li = loose.indexOf(x.it);
+        const name = `Vidéo ${x.n}${x.it.label ? ' – ' + esc(x.it.label) : ''}`;
+        const sub = x.page >= 0 ? `sur la page ${x.page + 1}` : x.file ? esc(x.file.name) : 'lien';
+        return `<div class="doc-row"><button type="button" class="doc-name linkish" data-p="vplay" data-n="${x.n}">🎬 ${name}<small class="muted">${sub}</small></button>${li >= 0 ? arrows('vid', li, loose.length) : `<button type="button" class="icon-btn" data-p="vplay" data-n="${x.n}" title="Regarder, renommer ou supprimer">▶</button>`}</div>`;
+      })
+      .join('');
+    return `<div class="doc-list"><h4>Documents joints</h4>${docRows}${vidRows}</div>`;
+  }
+  async function changeParts(next, msg) {
+    const bz = busy(msg);
+    try {
+      await applyParts(copy, next);
+      await ctx.save(copy);
+    } catch (e) {
+      console.error(e);
+      toast('Impossible de modifier les documents : ' + e.message, 'error');
+      return;
+    } finally {
+      bz.done();
+    }
+    ctx.reload ? ctx.reload() : renderPanel();
+  }
+
   function renderPanel() {
     const grid = assignment.grid;
     const res = computeResult(grid, copy.evaluation);
@@ -1266,7 +1309,7 @@ export async function mountEditor(root, ctx) {
       <div class="panel-sec actions">
         <button class="btn ${copy.status === 'done' ? 'success' : 'primary'} block" data-p="done">${ctx.kind === 'controle' ? (copy.status === 'done' ? '✓ Note validée' : 'Valider la note') : copy.status === 'done' ? '✓ Copie corrigée' : 'Marquer comme corrigée'}</button>
         ${nextId ? `<button class="btn block" data-p="next">Étudiant suivant →</button>` : ''}
-        ${listVideos(copy).map(x => `<button type="button" class="btn small block vid-row" data-p="vplay" data-n="${x.n}">▶ Vidéo ${x.n}${x.it.label ? ' – ' + esc(x.it.label) : ''}<small class="muted">${x.page >= 0 ? ` · page ${x.page + 1}` : x.file ? ' · ' + esc(x.file.name) : ' · lien'}</small></button>`).join('')}
+        ${docListHtml()}
         <button class="btn ghost block" data-p="adddoc">📎 ${copy.pdf ? 'Ajouter' : 'Joindre'} un document ou une vidéo</button>
         <div class="vid-add-row"><button type="button" class="btn ghost small" data-p="vrec">🎥 Filmer une vidéo</button><button type="button" class="btn ghost small" data-p="vlink">🔗 Lien vers une vidéo</button></div>
         <button class="btn ghost block" data-p="pdf">⬇ Télécharger le PDF corrigé</button>
@@ -1337,6 +1380,28 @@ export async function mountEditor(root, ctx) {
     if (!b) return;
     const cid = b.dataset.c;
     switch (b.dataset.p) {
+      case 'docup':
+      case 'docdown':
+        return changeParts(moveItem(copy.parts, +b.dataset.i, b.dataset.p === 'docup' ? -1 : 1), 'Changement de l’ordre des documents…');
+      case 'docdel': {
+        const part = copy.parts[+b.dataset.i];
+        const n = listVideos(copy).filter(x => x.page >= 0).length;
+        if (!(await confirmBox('Supprimer le document', `Retirer « ${part.name} » de la copie ? Ses ${part.pages > 1 ? part.pages + ' pages et leurs annotations' : 'page et ses annotations'} seront supprimées.${n ? ' Les vidéos posées sur ces pages aussi.' : ''}`, 'Supprimer', true))) return;
+        return changeParts(copy.parts.filter(p => p !== part), 'Suppression du document…');
+      }
+      case 'vidup':
+      case 'viddown':
+        copy.looseVideos = moveItem(copy.looseVideos, +b.dataset.i, b.dataset.p === 'vidup' ? -1 : 1);
+        changed();
+        return renderPanel();
+      case 'viddel': {
+        const it = copy.looseVideos[+b.dataset.i];
+        if (!(await confirmBox('Supprimer la vidéo', 'Retirer cette vidéo de la copie ?', 'Supprimer', true))) return;
+        copy.looseVideos = copy.looseVideos.filter(x => x !== it);
+        pruneVideos(copy);
+        changed();
+        return renderPanel();
+      }
       case 'vrec':
       case 'vlink': {
         const r = await addVideoDialog(b.dataset.p === 'vrec' ? 'record' : 'link');

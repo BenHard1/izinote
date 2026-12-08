@@ -122,12 +122,19 @@ export async function mergePdfs(list) {
 
 // Convertit et assemble des fichiers ; `existing` (Blob PDF) est gardé en tête si fourni.
 export async function filesToPdfBlob(files, existing = null, onProgress = () => {}) {
+  return (await filesToPdf(files, existing, onProgress)).blob;
+}
+// Idem, avec le nombre de pages de chaque fichier ajouté (counts, dans l'ordre des fichiers).
+export async function filesToPdf(files, existing = null, onProgress = () => {}) {
   const parts = [];
+  const counts = [];
   if (existing) parts.push(new Uint8Array(await existing.arrayBuffer()));
   let i = 0;
   for (const f of files) {
     onProgress(`Préparation de « ${f.name} » (${++i}/${files.length})…`);
-    parts.push(await fileToPdfBytes(f));
+    const bytes = await fileToPdfBytes(f);
+    counts.push((await PDFDocument.load(bytes, { ignoreEncryption: true })).getPageCount());
+    parts.push(bytes);
   }
-  return new Blob([await mergePdfs(parts)], { type: 'application/pdf' });
+  return { blob: new Blob([await mergePdfs(parts)], { type: 'application/pdf' }), counts };
 }

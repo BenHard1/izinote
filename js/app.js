@@ -21,7 +21,8 @@ import * as lib from './library.js';
 import { relayScript } from './relayscript.js';
 import { classData, average, semesterOf, exportClassXlsx, studentRecapPdf } from './reports.js';
 import { readGridFile } from './gridimport.js';
-import { ACCEPT_DOCS, checkSupported, filesToPdfBlob, isVideoFile } from './convert.js';
+import { ACCEPT_DOCS, checkSupported, filesToPdf, isVideoFile } from './convert.js';
+import { ensureParts } from './parts.js';
 import * as sync from './sync.js';
 
 window.pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
@@ -1388,6 +1389,7 @@ async function propagateGroup(a, gc) {
       pdf: gc.pdf || null,
       pdfRev: gc.pdf ? gc.pdfRev || null : null,
       fileName: gc.fileName || null,
+      parts: JSON.parse(JSON.stringify(gc.parts || [])),
       fromGroup: g.id,
     });
     await db.put('copies', mc);
@@ -1418,10 +1420,13 @@ async function attachPdf(copy, files, append = false) {
   const b = busy('Préparation du document…');
   try {
     const keep = append && copy.pdf instanceof Blob;
-    copy.pdf = await filesToPdfBlob(files, keep ? copy.pdf : null, b.set);
+    // liste des documents (pour changer l'ordre ou en supprimer un) : ceux déjà là, puis les nouveaux
+    const before = keep ? await ensureParts(copy) : [];
+    const { blob, counts } = await filesToPdf(files, keep ? copy.pdf : null, b.set);
+    copy.pdf = blob;
     copy.pdfRev = null; // nouveau PDF : il sera renvoyé aux autres appareils
-    const names = files.map(f => f.name);
-    copy.fileName = keep && copy.fileName ? [copy.fileName, ...names].join(' + ') : names.join(' + ');
+    copy.parts = [...before, ...files.map((f, i) => ({ id: db.uid(), name: f.name, pages: counts[i] }))];
+    copy.fileName = copy.parts.map(p => p.name).join(' + ');
     if (!keep) copy.annotations = {};
     copy.sentAt = null;
     await db.put('copies', copy);
@@ -1795,6 +1800,7 @@ async function correctView(assignmentId, studentId) {
       await db.put('copies', c);
       if (isGroupCopy) await propagateGroup(a, c);
     },
+    reload: () => router(),
     importPdf: async (append = false) => {
       const files = await pickFiles({ accept: ACCEPT_DOCS, multiple: true });
       if (!files.length) return;
@@ -1875,6 +1881,7 @@ async function freeView(copyId) {
     goto: () => {},
     editGrid: () => {},
     save: c => db.put('copies', c),
+    reload: () => router(),
     importPdf: async (append = false) => {
       const files = await pickFiles({ accept: ACCEPT_DOCS, multiple: true });
       if (!files.length) return;

@@ -741,3 +741,12 @@ iframe.vid-player { aspect-ratio: 16 / 9; height: auto; }
 .vid-row { justify-content: flex-start; text-align: left; margin-bottom: 6px; }
 .vid-add-row { display: flex; gap: 6px; flex-wrap: wrap; margin: -2px 0 8px; }
 .vid-add-row .btn { flex: 1; }
+.doc-list { margin: 4px 0 10px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; background: var(--surface); }
+.doc-list h4 { margin: 2px 0 6px; font-size: 0.9rem; }
+.doc-row { display: flex; align-items: center; gap: 4px; padding: 4px 0; border-top: 1px solid var(--line); }
+.doc-row:first-of-type { border-top: none; }
+.doc-name { flex: 1; min-width: 0; display: flex; flex-direction: column; font-weight: 600; font-size: 0.92rem; overflow-wrap: anywhere; text-align: left; }
+.doc-name small { font-weight: 500; }
+button.doc-name.linkish { background: none; border: none; padding: 0; font-family: inherit; color: inherit; cursor: pointer; }
+.doc-row .icon-btn { flex: none; }
+.doc-row .icon-btn:disabled { opacity: 0.3; }
