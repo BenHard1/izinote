@@ -4,7 +4,7 @@ import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
 import { BUILTIN_STAMPS, STAMP_SIZES, IMAGE_SCALE, drawStampCanvas, stampBoxCss, preloadImage } from './stamps.js';
-import { ensureParts, applyParts, moveItem } from './parts.js';
+import { ensureParts, applyParts, moveItem, splitNames, splitLegacyPart } from './parts.js';
 import { addVideoDialog, addLooseVideo, openVideo, listVideos, pruneVideos, publishVideos } from './video.js';
 
 const COLORS = ['#d62828', '#1f8a3a', '#1d4ed8', '#111111'];
@@ -1119,7 +1119,9 @@ export async function mountEditor(root, ctx) {
       .map((p, i) => {
         const from = pg + 1;
         pg += p.pages;
-        return `<div class="doc-row"><span class="doc-name">📄 ${esc(p.name)}<small class="muted">${p.pages > 1 ? `pages ${from} à ${pg}` : `page ${from}`}</small></span>${parts.length > 1 ? arrows('doc', i, parts.length) : `<button type="button" class="icon-btn" data-p="docdel" data-i="${i}" title="Supprimer">🗑</button>`}</div>`;
+        return `<div class="doc-row"><span class="doc-name">📄 ${esc(p.name)}<small class="muted">${p.pages > 1 ? `pages ${from} à ${pg}` : `page ${from}`}</small></span>${parts.length > 1 ? arrows('doc', i, parts.length) : `<button type="button" class="icon-btn" data-p="docdel" data-i="${i}" title="Supprimer">🗑</button>`}</div>${
+          splitNames(p).length > 1 && p.pages >= splitNames(p).length ? `<button type="button" class="btn small block split-btn" data-p="docsplit" data-i="${i}">✂ Séparer en ${splitNames(p).length} documents</button>` : ''
+        }`;
       })
       .join('');
     const vidRows = vids
@@ -1310,7 +1312,7 @@ export async function mountEditor(root, ctx) {
         <button class="btn ${copy.status === 'done' ? 'success' : 'primary'} block" data-p="done">${ctx.kind === 'controle' ? (copy.status === 'done' ? '✓ Note validée' : 'Valider la note') : copy.status === 'done' ? '✓ Copie corrigée' : 'Marquer comme corrigée'}</button>
         ${nextId ? `<button class="btn block" data-p="next">Étudiant suivant →</button>` : ''}
         ${docListHtml()}
-        <button class="btn ghost block" data-p="adddoc">📎 ${copy.pdf ? 'Ajouter' : 'Joindre'} un document ou une vidéo</button>
+        <button class="btn ghost block" data-p="adddoc">📎 ${copy.pdf ? 'Ajouter' : 'Joindre'} un document / une vidéo</button>
         <div class="vid-add-row"><button type="button" class="btn ghost small" data-p="vrec">🎥 Filmer une vidéo</button><button type="button" class="btn ghost small" data-p="vlink">🔗 Lien vers une vidéo</button></div>
         <button class="btn ghost block" data-p="pdf">⬇ Télécharger le PDF corrigé</button>
         ${ctx.sendMail ? `<button class="btn ghost block" data-p="mail">✉ Envoyer à l’élève${copy.sentAt ? ' (déjà envoyé)' : ''}</button>` : ''}
@@ -1383,6 +1385,22 @@ export async function mountEditor(root, ctx) {
       case 'docup':
       case 'docdown':
         return changeParts(moveItem(copy.parts, +b.dataset.i, b.dataset.p === 'docup' ? -1 : 1), 'Changement de l’ordre des documents…');
+      case 'docsplit': {
+        const part = copy.parts[+b.dataset.i];
+        const bz = busy('Lecture des pages…');
+        let done = false;
+        try {
+          done = await splitLegacyPart(copy, part, { modal, toast, esc, ready: () => bz.done() });
+        } catch (err) {
+          bz.done();
+          console.error(err);
+          return toast('Impossible de séparer les documents : ' + err.message, 'error');
+        }
+        if (!done) return;
+        await ctx.save(copy);
+        toast('Documents séparés : vous pouvez maintenant en déplacer ou en supprimer un seul.', 'success');
+        return renderPanel();
+      }
       case 'docdel': {
         const part = copy.parts[+b.dataset.i];
         const n = listVideos(copy).filter(x => x.page >= 0).length;

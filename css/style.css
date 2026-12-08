@@ -750,3 +750,18 @@ iframe.vid-player { aspect-ratio: 16 / 9; height: auto; }
 button.doc-name.linkish { background: none; border: none; padding: 0; font-family: inherit; color: inherit; cursor: pointer; }
 .doc-row .icon-btn { flex: none; }
 .doc-row .icon-btn:disabled { opacity: 0.3; }
+/* Panneau de correction : texte plus petit, boutons qui passent à la ligne au lieu de déborder */
+.ed-panel { font-size: 14px; }
+.ed-panel h3 { font-size: 1rem; }
+.ed-panel .btn { white-space: normal; text-align: center; line-height: 1.25; padding-top: 6px; padding-bottom: 6px; }
+.ed-panel .btn.block { font-size: 0.92rem; }
+.ed-panel .muted.small, .ed-panel .small { font-size: 0.8rem; }
+.doc-name { font-size: 0.85rem; }
+.doc-name small { font-size: 0.75rem; }
+.split-btn { margin: 2px 0 6px; }
+.split-list { display: grid; gap: 10px; }
+.split-row { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+.split-name { font-weight: 600; overflow-wrap: anywhere; }
+.split-page { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.split-page .input { width: 80px; }
+.split-snip { grid-column: 1 / -1; font-style: italic; }
