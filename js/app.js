@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import {
   esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName, membersOf,
-  computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS,
+  computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS, LEVEL_SCALE, E6_SCALE, FASUP_BANDS, critName,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
   busy, gridSections, isAverage, averageTop, noteOn20, markOf, lateDays, lateLabel,
 } from './util.js';
@@ -1944,12 +1944,20 @@ async function gridView(kind, id) {
   } else crumbsHtml = crumbs([{ label: 'Mes grilles', href: '#/grilles' }, { label: owner.name || 'Nouvelle' }]);
 
   grid.parts = grid.parts || [];
-  // une ligne de critère (i : sa place dans grid.criteria)
-  const critRow = (c, i, first) => `<div class="crit-edit">
-          <input class="input" data-label="${i}" value="${esc(c.label)}" placeholder="${grid.mode === 'note' ? 'Ex. Qualité de la rédaction' : 'Ex. Savoir argumenter'}">
+  if (grid.levelScale === true) grid.levelScale = LEVEL_SCALE.map(l => ({ ...l }));
+  const descOpen = new Set();
+  // une ligne de critère (i : sa place dans grid.criteria), avec ses indicateurs (« ce que je vérifie ») en dessous
+  const critRow = (c, i, first) => `<div class="crit-block"><div class="crit-edit">
+          <input class="input" data-label="${i}" value="${esc(c.label)}" placeholder="${grid.mode === 'note' ? 'Ex. 1.1 Qualité de la rédaction' : 'Ex. Savoir argumenter'}">
           ${grid.mode === 'note' ? `<input class="input num" data-max="${i}" inputmode="decimal" value="${fmtNum(c.max)}" title="Points"> <span class="muted">pts</span>` : ''}
+          <button class="icon-btn ${c.desc ? 'on' : ''}" data-desc="${i}" title="Indicateurs : ce que je vérifie (facultatif)">📝</button>
           <button class="icon-btn" data-up="${i}" ${first ? 'disabled' : ''} title="Monter">↑</button>
-          <button class="icon-btn" data-del="${i}" title="Supprimer">✕</button></div>`;
+          <button class="icon-btn" data-del="${i}" title="Supprimer">✕</button></div>
+          ${c.desc || descOpen.has(c.id) ? `<textarea class="input crit-desc-edit" data-dtext="${i}" rows="${Math.min(8, Math.max(2, (c.desc || '').split('\n').length))}" placeholder="Ce que je vérifie (facultatif) : un indicateur par ligne">${esc(c.desc || '')}</textarea>` : ''}</div>`;
+  // éditeurs de petites listes (libellé + ✕)
+  const listRows = (arr, key, ph) => (arr || []).map((x, i) => `<div class="crit-edit"><input class="input" data-${key}="${i}" value="${esc(x.label)}" placeholder="${ph}"><button class="icon-btn" data-${key}del="${i}" title="Supprimer">✕</button></div>`).join('');
+  const critOpts = sel => grid.criteria.filter(c => c.label.trim()).map(c => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${esc(critName(c).replace(/[«»]/g, '').trim())}</option>`).join('');
+  const checksText = () => (grid.checks || []).map(x => (x.head ? '## ' : '') + x.label).join('\n');
   const critsEditor = () =>
     gridSections(grid)
       .map(sec => {
@@ -1981,17 +1989,54 @@ async function gridView(kind, id) {
       ${
         grid.mode === 'note'
           ? `<label class="field inline"><span>Ramener la note sur</span><input class="input num" id="scale" inputmode="numeric" value="${grid.scaleTo ?? ''}" placeholder="(non)"><small class="muted">Laissez vide pour garder le total des points.</small></label>
-      <label class="check"><input type="checkbox" id="lvlScale" ${grid.levelScale ? 'checked' : ''}> Échelle de niveaux pour chaque critère : <b>Abs · Ins · AB · B · TB</b></label>
-      <p class="muted small" style="margin-top:-4px">En évaluant, touchez un niveau : la note du critère se remplit (Abs 0, Ins ¼, AB ½, B ¾, TB tous les points), vous pouvez l’ajuster. Le niveau est repris sur la fiche et dans le mail.</p>`
+      <label class="check"><input type="checkbox" id="lvlScale" ${grid.levelScale ? 'checked' : ''}> Échelle de niveaux pour chaque critère${grid.levelScale ? '' : ' (ex. Abs · Ins · AB · B · TB, ou NE · NM · MP · BM · EM)'}</label>
+      ${
+        grid.levelScale
+          ? `<div class="scale-edit"><p class="muted small">En évaluant, touchez un niveau : la note du critère se remplit avec ce pourcentage des points, vous pouvez l’ajuster. Le niveau est repris sur la fiche et dans le mail.</p>
+        <div class="scale-cols muted small"><span>Sigle</span><span>Niveau</span><span>% des points</span></div>
+        ${grid.levelScale
+          .map(
+            (l, i) => `<div class="crit-edit scale-row"><input class="input short" data-slab="${i}" value="${esc(l.label)}" placeholder="Ex. BM"><input class="input" data-stit="${i}" value="${esc(l.title)}" placeholder="Ex. Bonne maîtrise"><input class="input num" data-spct="${i}" inputmode="decimal" value="${fmtNum(Math.round(l.pct * 1000) / 10)}" title="Pourcentage des points"><span class="muted">%</span><button class="icon-btn" data-sdel="${i}" ${grid.levelScale.length <= 2 ? 'disabled' : ''} title="Supprimer">✕</button></div>`
+          )
+          .join('')}
+        <div class="row wrap"><button class="btn small" id="addSl">+ Niveau</button><button class="btn small ghost" data-spreset="std">Abs · Ins · AB · B · TB</button><button class="btn small ghost" data-spreset="e6">NE · NM · MP · BM · EM (E6 : 0, 15, 45, 75, 100 %)</button></div></div>`
+          : ''
+      }`
           : `<div class="field"><span>Niveaux (du plus faible au plus fort)</span><div id="levels">${grid.levels
               .map((l, i) => `<div class="crit-edit"><input class="input" data-lvl="${i}" value="${esc(l)}"><button class="icon-btn" data-dellvl="${i}" ${grid.levels.length <= 2 ? 'disabled' : ''}>✕</button></div>`)
               .join('')}</div><button class="btn small" id="addLvl">+ Niveau</button></div>`
       }
       <h2>${grid.mode === 'note' ? 'Critères' : 'Compétences évaluées'}</h2>
       <p class="muted small">Pour une grille en plusieurs parties (ex. « Partie 1 : Présentation de l’entreprise »), ajoutez une partie puis ses critères${grid.mode === 'note' ? ' : le sous-total de chaque partie est calculé' : ''}.</p>
+      <p class="muted small">📝 ajoute sous un critère ce que vous vérifiez (indicateurs observables) : vous les voyez en corrigeant. Pour une longue grille, « ✍ Saisir en texte » permet de tout taper ou coller d’un coup.</p>
       <div id="crits">${critsEditor()}</div>
-      <div class="row wrap"><button class="btn" id="addC">+ ${grid.mode === 'note' ? 'Critère' : 'Compétence'}${(grid.parts || []).length ? ' sans partie' : ''}</button><button class="btn" id="addP">+ Partie</button></div>
-      ${grid.mode === 'note' && grid.criteria.length ? `<p class="muted">Total : ${fmtNum(grid.criteria.reduce((t, c) => t + (+c.max || 0), 0))} points</p>` : ''}
+      <div class="row wrap"><button class="btn" id="addC">+ ${grid.mode === 'note' ? 'Critère' : 'Compétence'}${(grid.parts || []).length ? ' sans partie' : ''}</button><button class="btn" id="addP">+ Partie</button><button class="btn ghost" id="txtGrid">✍ Saisir en texte</button></div>
+      ${grid.mode === 'note' && grid.criteria.length ? `<p class="muted">Total : ${fmtNum(grid.criteria.reduce((t, c) => t + (+c.max || 0), 0))} points · ${grid.criteria.length} critère${grid.criteria.length > 1 ? 's' : ''}</p>` : ''}
+      ${
+        grid.mode === 'note'
+          ? `<h2>Note finale</h2>
+      <label class="field inline"><span>Arrondir la note finale</span><select class="input" id="round">${[['', 'Non (au centième)'], ['0.25', 'Au quart de point'], ['0.5', 'Au demi-point'], ['1', 'Au point']]
+        .map(([v, t]) => `<option value="${v}" ${String(grid.round || '') === v ? 'selected' : ''}>${t}</option>`)
+        .join('')}</select></label>
+      <h3>Niveau global <small>(facultatif)</small></h3>
+      <p class="muted small">Affiché à côté de la note : le dernier niveau dont le seuil est atteint (note sur ${fmtNum(grid.scaleTo || grid.criteria.reduce((t, c) => t + (+c.max || 0), 0) || 20)}).</p>
+      <div id="bands">${(grid.bands || [])
+        .map(
+          (b, i) => `<div class="crit-edit"><span class="muted small nowrap">À partir de</span><input class="input num" data-bfrom="${i}" inputmode="decimal" value="${fmtNum(b.from)}"><input class="input" data-bandl="${i}" value="${esc(b.label)}" placeholder="Ex. Bonne maîtrise"><button class="icon-btn" data-banddel="${i}" title="Supprimer">✕</button></div>`
+        )
+        .join('')}</div>
+      <div class="row wrap"><button class="btn small" id="addBand">+ Seuil</button>${(grid.bands || []).length ? '' : '<button class="btn small ghost" id="fasup">Seuils 0 · 6 · 12 · 16 (NM, MP, BM, EM)</button>'}</div>
+      <h3>Sous-notes <small>(facultatif)</small></h3>
+      <p class="muted small">Le total d’une suite de critères ramené sur une autre échelle, affiché avec la note. Ex. report vers la grille officielle : « Développer les performances… », critères 2.1 à 7.2, sur 20.</p>
+      <div id="reports">${(grid.reports || [])
+        .map(
+          (rp, i) => `<div class="report-edit"><div class="crit-edit"><input class="input" data-rlabel="${i}" value="${esc(rp.label)}" placeholder="Ex. Développer les performances de l’espace commercial"><button class="icon-btn" data-rdel="${i}" title="Supprimer">✕</button></div>
+          <div class="crit-edit"><span class="muted small">Critères</span><select class="input" data-rfrom="${i}">${critOpts(rp.from)}</select><span class="muted small">à</span><select class="input" data-rto="${i}">${critOpts(rp.to)}</select><span class="muted small">sur</span><input class="input num" data-rsc="${i}" inputmode="decimal" value="${rp.scaleTo ?? ''}" placeholder="pts"></div></div>`
+        )
+        .join('')}</div>
+      <button class="btn small" id="addR" ${grid.criteria.some(c => c.label.trim()) ? '' : 'disabled'}>+ Sous-note</button>`
+          : ''
+      }
       ${
         grid.mode === 'note'
           ? `<h2>Malus <small>(facultatif)</small></h2>
@@ -2018,6 +2063,19 @@ async function gridView(kind, id) {
       <button class="btn" id="addB">+ Bonus</button>`
           : ''
       }
+      <h2>Sur chaque copie <small>(facultatif)</small></h2>
+      <h3>Informations à remplir</h3>
+      <p class="muted small">Des cases à remplir en corrigeant, reprises en haut de la fiche. Ex. « Entreprise / UC », « Titre de l’activité ». Le nom de l’élève, la date et votre nom y sont déjà.</p>
+      <div id="fields">${listRows(grid.fields, 'fl', 'Ex. Entreprise / UC')}</div>
+      <button class="btn small" id="addF">+ Information</button>
+      <h3>Points de vigilance <small>(non notés)</small></h3>
+      <p class="muted small">À cocher en corrigeant : ils sont signalés à l’élève sur la fiche et dans le mail, sans changer la note.</p>
+      <div id="flags">${listRows(grid.flags, 'vg', 'Ex. Annexes illisibles ou non légendées')}</div>
+      <button class="btn small" id="addV">+ Point de vigilance</button>
+      <h3>Check-list <small>(ex. annexes attendues)</small></h3>
+      <p class="muted small">Un élément par ligne ; une ligne qui commence par « ## » est un titre de section. En corrigeant, chaque élément reçoit un statut : présente et conforme, présente mais incomplète, absente ou non concernée. Le taux de complétude est calculé.</p>
+      <label class="field"><span>Titre</span><input class="input" id="cktitle" value="${esc(grid.checksTitle || '')}" placeholder="Check-list des annexes attendues"></label>
+      <textarea class="input" id="checks" rows="${Math.min(16, Math.max(4, (grid.checks || []).length + 1))}" placeholder="## Analyser la situation avant l’action&#10;Présentation de l’espace commercial concerné&#10;Problème ou opportunité détectée">${esc(checksText())}</textarea>
       <div class="row wrap actions-bar">
         <button class="btn primary" id="save">Enregistrer</button>
         ${kind === 'devoir' ? `<button class="btn" id="load">Utiliser une grille modèle</button><button class="btn ghost" id="saveTpl">Enregistrer comme modèle</button>` : ''}
@@ -2035,14 +2093,159 @@ async function gridView(kind, id) {
     $$('[data-blabel]').forEach(i => (grid.bonuses[+i.dataset.blabel].label = i.value));
     $$('[data-bpts]').forEach(i => (grid.bonuses[+i.dataset.bpts].pts = Math.abs(parseNum(i.value) ?? 0)));
     if ($('#scale')) grid.scaleTo = parseNum($('#scale').value);
+    $$('[data-dtext]').forEach(i => (grid.criteria[+i.dataset.dtext].desc = i.value.replace(/\s+$/, '')));
+    $$('[data-slab]').forEach(i => (grid.levelScale[+i.dataset.slab].label = i.value));
+    $$('[data-stit]').forEach(i => (grid.levelScale[+i.dataset.stit].title = i.value));
+    $$('[data-spct]').forEach(i => (grid.levelScale[+i.dataset.spct].pct = Math.min(100, Math.max(0, parseNum(i.value) ?? 0)) / 100));
     if ($('#lvlScale')) {
-      if ($('#lvlScale').checked) grid.levelScale = true;
-      else delete grid.levelScale;
+      if (!$('#lvlScale').checked) delete grid.levelScale;
+      else if (!Array.isArray(grid.levelScale)) grid.levelScale = LEVEL_SCALE.map(l => ({ ...l }));
+    }
+    if ($('#round')) {
+      const r = parseNum($('#round').value);
+      if (r) grid.round = r;
+      else delete grid.round;
+    }
+    $$('[data-bfrom]').forEach(i => (grid.bands[+i.dataset.bfrom].from = parseNum(i.value) ?? 0));
+    $$('[data-bandl]').forEach(i => (grid.bands[+i.dataset.bandl].label = i.value));
+    $$('[data-rlabel]').forEach(i => (grid.reports[+i.dataset.rlabel].label = i.value));
+    $$('[data-rfrom]').forEach(i => (grid.reports[+i.dataset.rfrom].from = i.value));
+    $$('[data-rto]').forEach(i => (grid.reports[+i.dataset.rto].to = i.value));
+    $$('[data-rsc]').forEach(i => (grid.reports[+i.dataset.rsc].scaleTo = parseNum(i.value)));
+    $$('[data-fl]').forEach(i => (grid.fields[+i.dataset.fl].label = i.value));
+    $$('[data-vg]').forEach(i => (grid.flags[+i.dataset.vg].label = i.value));
+    if ($('#cktitle')) grid.checksTitle = $('#cktitle').value.trim();
+    if ($('#checks')) {
+      // les éléments gardent leur identifiant (et donc les statuts déjà saisis) tant que leur texte ne change pas
+      const old = grid.checks || [];
+      const used = new Set();
+      grid.checks = $('#checks')
+        .value.split('\n')
+        .map(l => l.trim())
+        .filter(Boolean)
+        .map(l => {
+          const head = /^#/.test(l);
+          const label = l.replace(/^#+\s*/, '').replace(/^[-•*]\s*/, '').trim();
+          const prev = old.find(x => !used.has(x.id) && !!x.head === head && x.label === label);
+          const id = prev ? prev.id : db.uid();
+          used.add(id);
+          return head ? { id, label, head: true } : { id, label };
+        })
+        .filter(x => x.label);
     }
     if ($('#gname')) owner.name = $('#gname').value.trim();
     if ($('#gsubject')) owner.subject = $('#gsubject').value.trim();
   };
+  // Grille écrite en texte : « ## Partie », « Critère | points », « - indicateur » (sous le critère)
+  const parseGridText = (text, reuse = []) => {
+    const crits = [];
+    const parts = [];
+    let cur = null;
+    const usedC = new Set(),
+      usedP = new Set();
+    for (const raw of text.split('\n')) {
+      const l = raw.trim();
+      if (!l) continue;
+      if (l.startsWith('#')) {
+        const label = l.replace(/^#+\s*/, '').trim();
+        const prev = (grid.parts || []).find(p => !usedP.has(p.id) && p.label === label);
+        if (label) parts.push((cur = { id: prev && reuse.length ? prev.id : db.uid(), label }));
+        if (prev) usedP.add(prev.id);
+        continue;
+      }
+      if (/^[-•*–]\s*/.test(l) && crits.length) {
+        const last = crits[crits.length - 1];
+        last.desc = (last.desc ? last.desc + '\n' : '') + l.replace(/^[-•*–]\s*/, '').trim();
+        continue;
+      }
+      const k = l.lastIndexOf('|');
+      const label = (k >= 0 ? l.slice(0, k) : l).trim();
+      const pts = k >= 0 ? l.slice(k + 1).trim() : '';
+      // un critère qui garde son texte garde son identifiant (notes déjà saisies, sous-notes)
+      const prev = reuse.find(c => !usedC.has(c.id) && c.label.trim() === label);
+      if (prev) usedC.add(prev.id);
+      crits.push({ id: prev ? prev.id : db.uid(), label, max: parseNum(pts) ?? (prev ? prev.max : 2), ...(cur ? { part: cur.id } : {}) });
+    }
+    return { crits, parts };
+  };
+  const gridToText = () =>
+    gridSections(grid)
+      .map(sec =>
+        [sec.part && hasPartsNow() ? `## ${sec.part.label}` : '', ...sec.criteria.filter(c => c.label.trim()).map(c => c.label + (grid.mode === 'note' ? ' | ' + fmtNum(c.max) : '') + (c.desc ? '\n' + c.desc.split('\n').filter(x => x.trim()).map(x => '- ' + x.trim()).join('\n') : ''))]
+          .filter(Boolean)
+          .join('\n')
+      )
+      .filter(Boolean)
+      .join('\n\n');
+  const hasPartsNow = () => (grid.parts || []).some(p => grid.criteria.some(c => c.part === p.id));
+  const textEntry = async () => {
+    read();
+    let text = null;
+    const ok = await modal({
+      title: 'Saisir la grille en texte',
+      wide: true,
+      body: `<p class="muted small">Une ligne par critère${grid.mode === 'note' ? ', terminée par « | points »' : ''}. Une ligne qui commence par « ## » est le titre d’une partie, une ligne qui commence par « - » est un indicateur (ce que je vérifie) du critère juste au-dessus. Vous pouvez coller une grille depuis Word ou un PDF puis la retoucher.</p>
+        <pre class="muted small txt-ex">## 1. Conformité de la fiche d’activité
+1.1 Rubriques obligatoires renseignées | 1
+- Date et durée de l’activité
+- Contexte professionnel
+1.2 Compétences cochées et cohérentes | 1</pre>
+        <textarea class="input" id="gtext" rows="16">${esc(gridToText())}</textarea>`,
+      actions: [{ label: 'Annuler', value: false }, { label: 'Remplacer les critères', value: true, cls: 'primary' }],
+      validate: (x, w) => {
+        text = $('#gtext', w).value;
+        return true;
+      },
+    });
+    if (!ok) return;
+    const { crits, parts } = parseGridText(text, grid.criteria);
+    grid.criteria = crits;
+    grid.parts = parts;
+    render();
+    toast(`${crits.length} critère${crits.length > 1 ? 's' : ''}${parts.length ? ` en ${parts.length} partie${parts.length > 1 ? 's' : ''}` : ''} : vérifiez puis enregistrez.`, 'success');
+  };
   const bind = () => {
+    $('#txtGrid').onclick = textEntry;
+    $$('[data-desc]').forEach(
+      b =>
+        (b.onclick = () => {
+          read();
+          const c = grid.criteria[+b.dataset.desc];
+          if (c.desc || descOpen.has(c.id)) {
+            if (!c.desc) descOpen.delete(c.id);
+            else return $(`[data-dtext="${b.dataset.desc}"]`).focus();
+          } else descOpen.add(c.id);
+          render();
+          const t = $(`[data-dtext="${b.dataset.desc}"]`);
+          if (t) t.focus();
+        })
+    );
+    if ($('#lvlScale')) $('#lvlScale').onchange = () => (read(), render());
+    if ($('#addSl')) $('#addSl').onclick = () => (read(), grid.levelScale.push({ k: db.uid(), label: '', title: '', pct: 0.5 }), render());
+    $$('[data-sdel]').forEach(b => (b.onclick = () => (read(), grid.levelScale.splice(+b.dataset.sdel, 1), render())));
+    $$('[data-spreset]').forEach(b => (b.onclick = () => (read(), (grid.levelScale = (b.dataset.spreset === 'e6' ? E6_SCALE : LEVEL_SCALE).map(l => ({ ...l }))), render())));
+    if ($('#addBand')) $('#addBand').onclick = () => (read(), (grid.bands = grid.bands || []).push({ from: 0, label: '' }), render());
+    if ($('#fasup')) $('#fasup').onclick = () => (read(), (grid.bands = FASUP_BANDS.map(b => ({ ...b }))), render());
+    $$('[data-banddel]').forEach(b => (b.onclick = () => (read(), grid.bands.splice(+b.dataset.banddel, 1), render())));
+    if ($('#addR'))
+      $('#addR').onclick = () => {
+        read();
+        const cs = grid.criteria.filter(c => c.label.trim());
+        (grid.reports = grid.reports || []).push({ id: db.uid(), label: '', from: cs[0].id, to: cs[cs.length - 1].id, scaleTo: 20 });
+        render();
+      };
+    $$('[data-rdel]').forEach(b => (b.onclick = () => (read(), grid.reports.splice(+b.dataset.rdel, 1), render())));
+    const addItem = (key, attr) => {
+      read();
+      (grid[key] = grid[key] || []).push({ id: db.uid(), label: '' });
+      render();
+      const ins = $$(`[data-${attr}]`);
+      ins[ins.length - 1].focus();
+    };
+    $('#addF').onclick = () => addItem('fields', 'fl');
+    $('#addV').onclick = () => addItem('flags', 'vg');
+    $$('[data-fldel]').forEach(b => (b.onclick = () => (read(), grid.fields.splice(+b.dataset.fldel, 1), render())));
+    $$('[data-vgdel]').forEach(b => (b.onclick = () => (read(), grid.flags.splice(+b.dataset.vgdel, 1), render())));
     $$('[data-mode]').forEach(
       b =>
         (b.onclick = () => {
@@ -2072,7 +2275,7 @@ async function gridView(kind, id) {
       const ok = await modal({
         title: 'Vérifiez la grille lue',
         wide: true,
-        body: `<p class="muted small">Une ligne par critère. Pour les points, terminez la ligne par « | nombre ». Une ligne qui commence par « ## » est le titre d’une partie (ex. « ## Partie 1 : Présentation »). Corrigez ce qui a été mal lu et supprimez les lignes inutiles.</p>
+        body: `<p class="muted small">Une ligne par critère. Pour les points, terminez la ligne par « | nombre ». Une ligne qui commence par « ## » est le titre d’une partie (ex. « ## Partie 1 : Présentation »), une ligne qui commence par « - » un indicateur du critère au-dessus. Corrigez ce qui a été mal lu et supprimez les lignes inutiles.</p>
           <div class="seg"><button data-m="note" class="${mode === 'note' ? 'on' : ''}">Notation (points)</button><button data-m="acquis" class="${mode === 'acquis' ? 'on' : ''}">Acquis / non acquis</button></div>
           <textarea class="input" id="glines" rows="12">${esc(
             res.criteria
@@ -2095,18 +2298,7 @@ async function gridView(kind, id) {
         },
       });
       if (!ok) return;
-      const crits = [];
-      const parts = [];
-      let cur = null;
-      for (const l of lines.text.split('\n').map(x => x.trim()).filter(Boolean)) {
-        if (l.startsWith('#')) {
-          const label = l.replace(/^#+\s*/, '').trim();
-          if (label) parts.push((cur = { id: db.uid(), label }));
-          continue;
-        }
-        const [label, pts] = l.split('|').map(x => x.trim());
-        crits.push({ id: db.uid(), label, max: parseNum(pts) ?? 2, ...(cur ? { part: cur.id } : {}) });
-      }
+      const { crits, parts } = parseGridText(lines.text);
       grid.mode = mode;
       if (mode === 'note' && grid.scaleTo == null) grid.scaleTo = 20;
       grid.criteria = lines.replace ? crits : [...grid.criteria, ...crits];
@@ -2206,6 +2398,24 @@ async function gridView(kind, id) {
       grid.bonuses = (grid.bonuses || []).filter(m => m.label.trim() && +m.pts);
       grid.levels = grid.levels.map(l => l.trim()).filter(Boolean);
       if (grid.mode === 'acquis' && grid.levels.length < 2) return toast('Il faut au moins 2 niveaux.', 'error');
+      grid.criteria.forEach(c => {
+        c.desc = (c.desc || '').split('\n').map(x => x.trim()).filter(Boolean).join('\n');
+        if (!c.desc) delete c.desc;
+      });
+      if (Array.isArray(grid.levelScale)) {
+        grid.levelScale = grid.levelScale.filter(l => l.label.trim() || l.title.trim()).map(l => ({ ...l, label: l.label.trim() || l.title.trim().slice(0, 3), title: l.title.trim() || l.label.trim() }));
+        if (grid.levelScale.length < 2) return toast('L’échelle de niveaux doit avoir au moins 2 niveaux.', 'error');
+      }
+      const tidy = key => {
+        grid[key] = (grid[key] || []).filter(x => (x.label || '').trim());
+        grid[key].forEach(x => (x.label = x.label.trim()));
+        if (!grid[key].length) delete grid[key];
+      };
+      ['bands', 'reports', 'fields', 'flags', 'checks'].forEach(tidy);
+      if (grid.bands) grid.bands.sort((x, y) => x.from - y.from);
+      if (grid.reports) grid.reports = grid.reports.filter(rp => grid.criteria.some(c => c.id === rp.from) && grid.criteria.some(c => c.id === rp.to));
+      if (!grid.checksTitle) delete grid.checksTitle;
+      if (grid.mode !== 'note') ['bands', 'reports', 'round', 'levelScale'].forEach(k => delete grid[k]);
       if (kind === 'devoir') {
         owner.grid = grid;
         await db.put('assignments', owner);
@@ -2239,7 +2449,10 @@ async function gridView(kind, id) {
         });
         if (ok && chosen) {
           grid = JSON.parse(JSON.stringify(chosen.grid));
-          grid.criteria.forEach(c => (c.id = db.uid()));
+          const ids = {};
+          grid.criteria.forEach(c => (c.id = ids[c.id] = db.uid()));
+          (grid.reports || []).forEach(rp => ((rp.from = ids[rp.from]), (rp.to = ids[rp.to])));
+          if (grid.levelScale === true) grid.levelScale = LEVEL_SCALE.map(l => ({ ...l }));
           grid.parts = grid.parts || [];
           grid.levels = grid.levels && grid.levels.length ? grid.levels : [...DEFAULT_LEVELS];
           render();

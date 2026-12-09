@@ -1,5 +1,5 @@
 // Fabrique le PDF corrigé : la copie d'origine + les annotations au stylet + une page « Fiche d'évaluation ».
-import { computeResult, studentName, fmtDate, fullComment } from './util.js';
+import { computeResult, studentName, fmtDate, fullComment, gridExtras } from './util.js';
 import { drawStampPdf } from './stamps.js';
 import { blocks, toPlain } from './richtext.js';
 import { listVideos, MAX_EMBED } from './video.js';
@@ -87,7 +87,7 @@ function makeSafe(font) {
     }
     return cache.get(ch);
   };
-  const subs = { '’': "'", '‘': "'", '“': '"', '”': '"', '–': '-', '—': '-', ' ': ' ', ' ': ' ', '\t': '  ' };
+  const subs = { '→': '->', '’': "'", '‘': "'", '“': '"', '”': '"', '–': '-', '—': '-', ' ': ' ', ' ': ' ', '\t': '  ' };
   return s =>
     [...String(s || '')]
       .map(ch => (ok(ch) ? ch : subs[ch] && ok(subs[ch]) ? subs[ch] : ch.normalize('NFD')[0] && ok(ch.normalize('NFD')[0]) ? ch.normalize('NFD')[0] : '?'))
@@ -297,6 +297,20 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
 
   const grid = assignment.grid;
   const r = computeResult(grid, copy.evaluation || {});
+  const ex = assignment.free ? { fields: [], flags: [], checks: [] } : gridExtras(grid, copy.evaluation || {});
+  // informations remplies sur la copie (ex. Entreprise / UC, Titre de l'activité)
+  if (ex.fields.length) {
+    for (const f of ex.fields) {
+      const lab = safe(f.label + ' : ');
+      const lw = bold.widthOfTextAtSize(lab, 10.5);
+      const lines = wrapText(safe(f.value), font, 10.5, W - 2 * M - lw);
+      ensure(lines.length * 14);
+      page.drawText(lab, { x: M, y: y - 10.5, size: 10.5, font: bold, color: ink });
+      lines.forEach((t, k) => page.drawText(t, { x: M + lw, y: y - 10.5 - k * 14, size: 10.5, font, color: ink }));
+      y -= lines.length * 14 + 2;
+    }
+    y -= 10;
+  }
   if (r.mark) {
     // absent / non rendu : une seule ligne
     text(r.totalLine, { f: bold, size: 14, color: accent });
@@ -328,6 +342,14 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
     }
     y -= 12;
     text(r.totalLine, { f: bold, size: 14, color: accent });
+    if (r.level) text(`Niveau global : ${r.level}`, { f: bold, size: 12, color: ink });
+    for (const rp of r.reports || []) text(`${rp.label}${rp.range ? ' (' + rp.range + ')' : ''} : ${rp.text}`, { size: 11, color: ink });
+    y -= 10;
+  }
+  if (!r.mark && ex.flags.length) {
+    y -= 4;
+    text('Points de vigilance', { f: bold, size: 13, color: rgb(0.75, 0.15, 0.1) });
+    for (const f of ex.flags) text('• ' + f, { size: 10.5, x: M + 6, maxW: W - 2 * M - 6 });
     y -= 10;
   }
 
@@ -336,6 +358,42 @@ async function addEvaluationPage(doc, { copy, student, assignment, cls, settings
     text('Commentaire', { f: bold, size: 13 });
     y -= 2;
     rich(fullComment(copy), { size: 11.5, lh: 1.45 });
+  }
+
+  // Check-list (ex. annexes attendues) : statut et remarque de chaque élément
+  if (!r.mark && ex.checks.length && ex.summary && ex.summary.todo < ex.summary.total) {
+    y -= 12;
+    ensure(60);
+    text(grid.checksTitle || 'Check-list', { f: bold, size: 13 });
+    text(ex.summary.text, { size: 10, color: grey });
+    y -= 4;
+    const colW = W - 2 * M,
+      stW = 130,
+      nW = 22;
+    let n = 0;
+    for (const c of ex.checks) {
+      if (c.head) {
+        ensure(34);
+        y -= 4;
+        page.drawRectangle({ x: M, y: y - 18, width: colW, height: 18, color: rgb(0.98, 0.95, 0.91) });
+        page.drawText(wrapText(safe(c.label), bold, 10, colW - 12)[0] || '', { x: M + 6, y: y - 13, size: 10, font: bold, color: ink });
+        y -= 18;
+        continue;
+      }
+      n++;
+      const lab = wrapText(safe(c.label), font, 9.5, colW - stW - nW - 12);
+      const rem = c.remark ? wrapText(safe(c.remark), italic, 9, colW - stW - nW - 12) : [];
+      const st = wrapText(safe(c.status || '–'), bold, 9.5, stW - 8);
+      const h = Math.max(lab.length * 12 + rem.length * 11, st.length * 12) + 8;
+      ensure(h);
+      page.drawText(String(n), { x: M + 4, y: y - 12, size: 9.5, font: bold, color: grey });
+      lab.forEach((t, k) => page.drawText(t, { x: M + nW, y: y - 12 - k * 12, size: 9.5, font, color: ink }));
+      rem.forEach((t, k) => page.drawText(t, { x: M + nW, y: y - 12 - lab.length * 12 - k * 11, size: 9, font: italic, color: grey }));
+      const col = c.status === 'Absente' ? rgb(0.75, 0.15, 0.1) : c.status === 'Présente mais incomplète' ? rgb(0.7, 0.42, 0) : c.status === 'Présente et conforme' ? rgb(0.1, 0.5, 0.25) : grey;
+      st.forEach((t, k) => page.drawText(t, { x: M + colW - stW + 4, y: y - 12 - k * 12, size: 9.5, font: bold, color: col }));
+      y -= h;
+      page.drawLine({ start: { x: M, y }, end: { x: M + colW, y }, thickness: 0.4, color: rgb(0.89, 0.84, 0.76) });
+    }
   }
 
   // Vidéos : QR code à scanner (copie imprimée) et lien cliquable

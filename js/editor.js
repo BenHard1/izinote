@@ -1,5 +1,5 @@
 // Écran de correction : affichage du PDF, annotation au stylet, grille, commentaire (écrit ou dicté).
-import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE, lateDays, lateLabel, LATE_PTS } from './util.js';
+import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, scaleOf, CHECK_STATUSES, checkSummary, lateDays, lateLabel, LATE_PTS } from './util.js';
 import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -1073,6 +1073,15 @@ export async function mountEditor(root, ctx) {
   // Critères rangés par partie (titre de la partie et sous-total), ou à plat si la grille n'a pas de parties
   // commentaire propre à un critère (copy.evaluation._cc = { [id du critère]: texte }), repris sur la fiche et dans le mail
   const ccOpen = new Set();
+  // indicateurs d'un critère (« ce que je vérifie »), affichés sur demande
+  const descShown = new Set();
+  const descHtml = c => {
+    if (!c.desc) return '';
+    const items = c.desc.split('\n').filter(x => x.trim());
+    const open = descShown.has(c.id) || prefs.allDesc;
+    return `<button type="button" class="linkbtn small desc-btn" data-p="desc" data-c="${c.id}">${open ? '▾' : '▸'} Ce que je vérifie (${items.length})</button>${open ? `<ul class="crit-desc">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}`;
+  };
+  const ckOpen = new Set();
   const ccHtml = c => {
     const v = ((copy.evaluation && copy.evaluation._cc) || {})[c.id] || '';
     if (!v && !ccOpen.has(c.id)) return `<button type="button" class="linkbtn small cc-add" data-p="cc" data-c="${c.id}">💬 Ajouter un commentaire</button>`;
@@ -1164,10 +1173,10 @@ export async function mountEditor(root, ctx) {
       gridHtml = critList(
         grid,
         c => `<div class="crow">
-          <div class="crow-name"><div class="crit-label">${esc(c.label)}</div>${
+          <div class="crow-name"><div class="crit-label">${esc(c.label)}</div>${descHtml(c)}${
             grid.levelScale
-              ? `<div class="scale">${LEVEL_SCALE.map(
-                  l => `<button type="button" class="scale-btn ${lv[c.id] === l.k ? 'on' : ''} sc-${l.k}" data-p="slv" data-c="${c.id}" data-l="${l.k}" title="${esc(l.title)}"><span class="box"></span><small>${l.label}</small></button>`
+              ? `<div class="scale">${scaleOf(grid).map(
+                  l => `<button type="button" class="scale-btn ${lv[c.id] === l.k ? 'on' : ''} sc-${esc(l.k)} ${l.pct < 0.3 ? 'sc-low' : ''}" data-p="slv" data-c="${c.id}" data-l="${esc(l.k)}" title="${esc(l.title)} (${Math.round(l.pct * 100)} %)"><span class="box"></span><small>${esc(l.label)}</small></button>`
                 ).join('')}</div>`
               : ''
           }</div>
@@ -1180,7 +1189,7 @@ export async function mountEditor(root, ctx) {
       gridHtml = critList(
         grid,
         c => `<div class="crit">
-          <div class="crit-label">${esc(c.label)}</div>
+          <div class="crit-label">${esc(c.label)}</div>${descHtml(c)}
           <div class="stepper">
             <button class="icon-btn" data-p="minus" data-c="${c.id}">−</button>
             <input class="input num" inputmode="decimal" data-c="${c.id}" value="${copy.evaluation[c.id] == null ? '' : fmtNum(copy.evaluation[c.id])}" placeholder="–">
@@ -1194,7 +1203,7 @@ export async function mountEditor(root, ctx) {
       gridHtml = critList(
         grid,
         c => `<div class="crit">
-          <div class="crit-label">${esc(c.label)}</div>
+          <div class="crit-label">${esc(c.label)}</div>${descHtml(c)}
           <div class="levels">${levels
             .map((l, i) => `<button class="lvl lvl-${Math.round((i / Math.max(1, levels.length - 1)) * 2)} ${copy.evaluation[c.id] === i ? 'on' : ''}" data-p="lvl" data-c="${c.id}" data-l="${i}">${esc(l)}</button>`)
             .join('')}</div></div>`
@@ -1204,6 +1213,13 @@ export async function mountEditor(root, ctx) {
     if (grid && grid.mode === 'note' && (grid.maluses || []).length) {
       gridHtml += `<div class="crit malus-sec"><div class="crit-label">Malus</div><div class="levels">${grid.maluses
         .map(m => `<button class="lvl malus ${copy.evaluation[m.id] ? 'on' : ''}" data-p="malus" data-c="${m.id}">${esc(m.label)} − ${fmtNum(m.pts)}</button>`)
+        .join('')}</div></div>`;
+    }
+    // points de vigilance (non notés)
+    if (grid && (grid.flags || []).length) {
+      const fl = copy.evaluation._fl || [];
+      gridHtml += `<div class="crit flag-sec"><div class="crit-label">Points de vigilance <small class="muted">(non notés, signalés à l’élève)</small></div><div class="levels">${grid.flags
+        .map(f => `<button class="lvl flag ${fl.includes(f.id) ? 'on' : ''}" data-p="flag" data-c="${f.id}">${fl.includes(f.id) ? '⚠ ' : ''}${esc(f.label)}</button>`)
         .join('')}</div></div>`;
     }
     // jours de retard (devoirs, projets et travaux de groupe à rendre, grilles en points) : 1 jour = 1 point en moins
@@ -1278,6 +1294,40 @@ export async function mountEditor(root, ctx) {
     if (mark)
       gridHtml = `${markBar}<p class="mark-note">${mark === 'absent' ? 'Élève absent : pas de note, l’évaluation ne compte pas dans sa moyenne.' : 'Devoir non rendu : note de 0, qui compte dans la moyenne.'} Touchez à nouveau le bouton pour annuler.</p>`;
     else gridHtml = markBar + gridHtml;
+    if (!mark && grid && grid.mode === 'note' && (res.level || (res.reports || []).length || grid.levelScale || (grid.bands || []).length)) {
+      gridHtml += `<div class="crit note-sum"><div class="part-row"><span class="part-name"><b>${res.scaled != null ? 'Note sur ' + fmtNum(grid.scaleTo) : 'Total'}</b> <small class="muted">${res.scored} / ${grid.criteria.length} critères notés${grid.round === 0.5 ? ', arrondie au demi-point' : grid.round === 1 ? ', arrondie au point' : ''}</small></span><span class="score ${res.complete ? '' : 'partial'}">${esc(res.short)}</span></div>
+        ${(grid.bands || []).length ? `<div class="part-row"><span class="part-name">Niveau global</span><b>${esc(res.level || '–')}</b></div>` : ''}
+        ${(res.reports || []).map(rp => `<div class="part-row"><span class="part-name">${esc(rp.label)} <small class="muted">(${esc(rp.range)})</small></span><b class="nowrap">${esc(rp.text)}</b></div>`).join('')}</div>`;
+    }
+    // informations à remplir (en haut) et check-list (section à part)
+    const fvals = copy.evaluation._f || {};
+    const infoSec =
+      grid && (grid.fields || []).length && !ctx.free
+        ? `<div class="panel-sec info-sec"><div class="info-grid">${grid.fields
+            .map(f => `<label class="field"><span>${esc(f.label)}</span><input class="input" data-fid="${f.id}" value="${esc(fvals[f.id] || '')}"></label>`)
+            .join('')}</div></div>`
+        : '';
+    let checkSec = '';
+    if (grid && (grid.checks || []).some(x => !x.head) && !ctx.free && !mark) {
+      const ck = copy.evaluation._ck || {},
+        ckr = copy.evaluation._ckr || {};
+      const sum = checkSummary(grid, copy.evaluation);
+      let n = 0;
+      const rows = grid.checks
+        .map(x => {
+          if (x.head) return `<h4 class="ck-head">${esc(x.label)}</h4>`;
+          n++;
+          const r = ckr[x.id] || '';
+          return `<div class="ck-row"><div class="ck-label"><span class="ck-n">${n}</span>${esc(x.label)}</div>
+            <div class="levels ck-st">${CHECK_STATUSES.map(st => `<button class="lvl ck-${st.k} ${ck[x.id] === st.k ? 'on' : ''}" data-p="ck" data-c="${x.id}" data-k="${st.k}" title="${esc(st.label)}">${esc(st.short)}</button>`).join('')}
+            ${r || ckOpen.has(x.id) ? '' : `<button type="button" class="linkbtn small" data-p="ckr" data-c="${x.id}">💬</button>`}</div>
+            ${r || ckOpen.has(x.id) ? `<input class="input ck-remark" data-ckr="${x.id}" value="${esc(r)}" placeholder="Remarque (facultatif)">` : ''}</div>`;
+        })
+        .join('');
+      checkSec = `<div class="panel-sec check-sec ${(prefs.fold || {}).checks ? 'folded' : ''}">
+        <div class="panel-head"><button class="fold-btn" data-p="fold" data-k="checks"><span class="fold-arrow">▾</span><h3>${esc(grid.checksTitle || 'Check-list')}</h3></button><span class="score ${sum.todo ? 'partial' : ''}">${sum.rate} %</span></div>
+        <div class="fold-body"><p class="muted small">${esc(sum.text)}${sum.todo ? ` · ${sum.todo} à vérifier` : ''}</p>${rows}</div></div>`;
+    }
     const fold = prefs.fold || {};
     // correction libre : ni grille, ni note, ni absent / non rendu
     const evalSec = ctx.free
@@ -1286,13 +1336,15 @@ export async function mountEditor(root, ctx) {
     const foldBtn = (key, title) =>
       `<button class="fold-btn" data-p="fold" data-k="${key}" aria-expanded="${!fold[key]}" title="${fold[key] ? 'Ouvrir' : 'Fermer'}"><span class="fold-arrow">▾</span><h3>${title}</h3></button>`;
     panel.innerHTML = `
+      ${infoSec}
       ${evalSec || `<div class="panel-sec ${fold.eval ? 'folded' : ''}">
         <div class="panel-head">
           ${foldBtn('eval', 'Évaluation')}
           ${res.short ? `<span class="score ${res.complete ? '' : 'partial'}">${esc(res.short)}</span>` : ''}
         </div>
-        <div class="fold-body">${gridHtml}</div>
+        <div class="fold-body">${grid && grid.criteria && grid.criteria.some(c => c.desc) ? `<button type="button" class="linkbtn small desc-all" data-p="descall">${prefs.allDesc ? 'Masquer' : 'Afficher'} tous les indicateurs</button>` : ''}${gridHtml}</div>
       </div>`}
+      ${checkSec}
       ${student.isGroup ? '<div class="two-col">' : ''}
       <div class="panel-sec private-sec ${fold.notes ? 'folded' : ''}">
         <div class="panel-head">
@@ -1371,6 +1423,26 @@ export async function mountEditor(root, ctx) {
         ctx.updateMember(ctx.members.find(x => x.id === t.dataset.mc));
       });
     });
+    $$('[data-fid]', panel).forEach(inp =>
+      inp.addEventListener('input', () => {
+        const f = { ...(copy.evaluation._f || {}) };
+        if (inp.value.trim()) f[inp.dataset.fid] = inp.value;
+        else delete f[inp.dataset.fid];
+        if (Object.keys(f).length) copy.evaluation._f = f;
+        else delete copy.evaluation._f;
+        changed();
+      })
+    );
+    $$('[data-ckr]', panel).forEach(inp =>
+      inp.addEventListener('input', () => {
+        const r = { ...(copy.evaluation._ckr || {}) };
+        if (inp.value.trim()) r[inp.dataset.ckr] = inp.value;
+        else delete r[inp.dataset.ckr];
+        if (Object.keys(r).length) copy.evaluation._ckr = r;
+        else delete copy.evaluation._ckr;
+        changed();
+      })
+    );
     const nt = $('#privnotes', panel);
     nt.addEventListener('input', () => {
       copy.privateNotes = nt.value;
@@ -1555,20 +1627,59 @@ export async function mountEditor(root, ctx) {
       case 'slv': {
         // niveau de l'échelle : remplit la note (un nouveau clic sur le même niveau l'enlève)
         const c = assignment.grid.criteria.find(x => x.id === cid);
-        const l = LEVEL_SCALE.find(x => x.k === b.dataset.l);
+        const l = scaleOf(assignment.grid).find(x => x.k === b.dataset.l);
         const lv = { ...(copy.evaluation._lv || {}) };
         if (lv[cid] === l.k) {
           delete lv[cid];
           delete copy.evaluation[cid];
         } else {
           lv[cid] = l.k;
+          // note finale arrondie (ex. au demi-point) : points exacts du niveau ; sinon au quart ou demi-point
           const step = +c.max <= 2 ? 0.25 : 0.5;
-          copy.evaluation[cid] = Math.round((+c.max * l.pct) / step) * step;
+          copy.evaluation[cid] = assignment.grid.round ? Math.round(+c.max * l.pct * 1000) / 1000 : Math.round((+c.max * l.pct) / step) * step;
         }
         if (Object.keys(lv).length) copy.evaluation._lv = lv;
         else delete copy.evaluation._lv;
         renderPanel();
         return changed();
+      }
+      case 'desc':
+        if (descShown.has(cid)) descShown.delete(cid);
+        else descShown.add(cid);
+        if (prefs.allDesc && !descShown.has(cid)) {
+          prefs.allDesc = false;
+          assignment.grid.criteria.forEach(c => c.id !== cid && descShown.add(c.id));
+          savePrefs();
+        }
+        return renderPanel();
+      case 'descall':
+        prefs.allDesc = !prefs.allDesc;
+        descShown.clear();
+        savePrefs();
+        return renderPanel();
+      case 'flag': {
+        const fl = (copy.evaluation._fl || []).filter(x => x !== cid);
+        if (!(copy.evaluation._fl || []).includes(cid)) fl.push(cid);
+        if (fl.length) copy.evaluation._fl = fl;
+        else delete copy.evaluation._fl;
+        renderPanel();
+        return changed();
+      }
+      case 'ck': {
+        const ck = { ...(copy.evaluation._ck || {}) };
+        if (ck[cid] === b.dataset.k) delete ck[cid];
+        else ck[cid] = b.dataset.k;
+        if (Object.keys(ck).length) copy.evaluation._ck = ck;
+        else delete copy.evaluation._ck;
+        renderPanel();
+        return changed();
+      }
+      case 'ckr': {
+        ckOpen.add(cid);
+        renderPanel();
+        const t = $(`[data-ckr="${cid}"]`, panel);
+        if (t) t.focus();
+        return;
       }
       case 'cc': {
         ccOpen.add(cid);

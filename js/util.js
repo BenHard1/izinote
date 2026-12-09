@@ -459,7 +459,98 @@ export const LEVEL_SCALE = [
   { k: 'b', label: 'B', title: 'Bien', pct: 0.75 },
   { k: 'tb', label: 'TB', title: 'Très bien', pct: 1 },
 ];
-export const levelOf = (grid, evaluation, id) => (grid && grid.levelScale ? LEVEL_SCALE.find(l => l.k === ((evaluation && evaluation._lv) || {})[id]) : null) || null;
+// Échelle personnalisée : grid.levelScale = [{ k, label, title, pct }] (ex. grille officielle E6 :
+// NE 0 %, NM 15 %, MP 45 %, BM 75 %, EM 100 %). true = échelle par défaut ci-dessus.
+export const E6_SCALE = [
+  { k: 'ne', label: 'NE', title: 'Non évaluable', pct: 0 },
+  { k: 'nm', label: 'NM', title: 'Non maîtrisé', pct: 0.15 },
+  { k: 'mp', label: 'MP', title: 'Maîtrise partielle', pct: 0.45 },
+  { k: 'bm', label: 'BM', title: 'Bonne maîtrise', pct: 0.75 },
+  { k: 'em', label: 'EM', title: 'Excellente maîtrise', pct: 1 },
+];
+export const scaleOf = grid => (!grid || !grid.levelScale ? [] : Array.isArray(grid.levelScale) && grid.levelScale.length ? grid.levelScale : LEVEL_SCALE);
+export const levelOf = (grid, evaluation, id) => scaleOf(grid).find(l => l.k === ((evaluation && evaluation._lv) || {})[id]) || null;
+
+// Arrondi de la note finale (grid.round : 0.5 = au demi-point, 1 = au point, 0.25 = au quart de point)
+export const roundNote = (v, step) => (+step > 0 ? Math.round(v / step) * step : Math.round(v * 100) / 100);
+
+// Niveau global d'après la note finale (grid.bands = [{ from, label }], ex. 0 Non maîtrisé, 6 Maîtrise partielle…)
+export const FASUP_BANDS = [
+  { from: 0, label: 'Non maîtrisé' },
+  { from: 6, label: 'Maîtrise partielle' },
+  { from: 12, label: 'Bonne maîtrise' },
+  { from: 16, label: 'Excellente maîtrise' },
+];
+export function bandOf(grid, note) {
+  if (note == null || !grid || !(grid.bands || []).length) return null;
+  const b = [...grid.bands].filter(x => x.label).sort((x, y) => x.from - y.from).filter(x => note >= +x.from - 1e-9).pop();
+  return b ? b.label : null;
+}
+
+// Sous-notes (grid.reports = [{ id, label, from, to, scaleTo }]) : critères de « from » à « to » (dans l'ordre de la grille),
+// leur total ramené sur scaleTo. Ex. report vers la grille officielle : « Développer les performances… » critères 2.1 à 7.2 sur 20.
+export function reportCriteria(grid, rp) {
+  const cs = (grid && grid.criteria) || [];
+  let i = cs.findIndex(c => c.id === rp.from),
+    j = cs.findIndex(c => c.id === rp.to);
+  if (i < 0) i = 0;
+  if (j < 0) j = cs.length - 1;
+  if (i > j) [i, j] = [j, i];
+  return cs.slice(i, j + 1);
+}
+export function reportValues(grid, evaluation = {}) {
+  if (!grid || grid.mode !== 'note') return [];
+  return (grid.reports || []).map(rp => {
+    const cs = reportCriteria(grid, rp);
+    const max = cs.reduce((t, c) => t + (+c.max || 0), 0);
+    const filled = cs.filter(c => evaluation[c.id] != null);
+    const pts = filled.reduce((t, c) => t + evaluation[c.id], 0);
+    const top = +rp.scaleTo > 0 ? +rp.scaleTo : max;
+    const v = filled.length && max ? roundNote((pts / max) * top, grid.round) : null;
+    const range = cs.length ? `critères ${critName(cs[0])} à ${critName(cs[cs.length - 1])}` : '';
+    return { ...rp, value: v, top, range, text: v == null ? `– / ${fmtNum(top)}` : `${fmtNum(v)} / ${fmtNum(top)}` };
+  });
+}
+// nom court d'un critère : son numéro s'il en a un (« 2.1 »), sinon son début
+export const critName = c => {
+  const m = (c.label || '').match(/^\s*(\d+(?:\.\d+)*)[.)]?\s/);
+  return m ? m[1] : `« ${(c.label || '').slice(0, 24)}${(c.label || '').length > 24 ? '…' : ''} »`;
+};
+
+// Informations à remplir sur chaque copie (grid.fields = [{ id, label }]) : evaluation._f = { [id]: texte }
+// Points de vigilance non notés (grid.flags = [{ id, label }]) : evaluation._fl = [ids cochés]
+// Check-list (grid.checks = [{ id, label, head? }], head = titre de section) : evaluation._ck = { [id]: statut }, evaluation._ckr = { [id]: remarque }
+export const CHECK_STATUSES = [
+  { k: 'ok', label: 'Présente et conforme', short: 'Conforme' },
+  { k: 'inc', label: 'Présente mais incomplète', short: 'Incomplète' },
+  { k: 'abs', label: 'Absente', short: 'Absente' },
+  { k: 'nc', label: 'Non concernée', short: 'Non concernée' },
+];
+export function checkSummary(grid, evaluation = {}) {
+  const items = ((grid && grid.checks) || []).filter(x => !x.head);
+  if (!items.length) return null;
+  const ck = (evaluation && evaluation._ck) || {};
+  const n = k => items.filter(x => ck[x.id] === k).length;
+  const ok = n('ok'),
+    inc = n('inc'),
+    abs = n('abs'),
+    nc = n('nc');
+  const base = items.length - nc;
+  const rate = base ? Math.round((ok / base) * 100) : 0;
+  return { ok, inc, abs, nc, todo: items.length - ok - inc - abs - nc, total: items.length, rate, text: `${ok} conforme${ok > 1 ? 's' : ''} · ${inc} incomplète${inc > 1 ? 's' : ''} · ${abs} absente${abs > 1 ? 's' : ''} · taux de complétude : ${rate} %` };
+}
+// Ce qui accompagne la note : informations, points de vigilance cochés, check-list (pour la fiche PDF et le mail)
+export function gridExtras(grid, evaluation = {}) {
+  const ev = evaluation || {};
+  const f = ev._f || {};
+  const fields = ((grid && grid.fields) || []).map(x => ({ label: x.label, value: (f[x.id] || '').trim() })).filter(x => x.value);
+  const fl = ev._fl || [];
+  const flags = ((grid && grid.flags) || []).filter(x => fl.includes(x.id)).map(x => x.label);
+  const ck = ev._ck || {},
+    ckr = ev._ckr || {};
+  const checks = ((grid && grid.checks) || []).map(x => (x.head ? { head: true, label: x.label } : { label: x.label, status: (CHECK_STATUSES.find(s => s.k === ck[x.id]) || {}).label || '', remark: (ckr[x.id] || '').trim() }));
+  return { fields, flags, checks: checks.some(x => !x.head) ? checks : [], summary: checkSummary(grid, ev) };
+}
 
 // Commentaire écrit sur un critère (evaluation._cc = { [id du critère]: texte })
 const ccOf = (evaluation, id) => ((evaluation && evaluation._cc && evaluation._cc[id]) || '').trim();
@@ -540,6 +631,10 @@ export function computeResult(grid, evaluation = {}) {
       if (scaled != null) scaled = Math.min(top, Math.max(0, scaled - minus + part));
       else total = Math.min(top, Math.max(0, total - minus + part));
     }
+    if (grid.round) {
+      if (scaled != null) scaled = roundNote(scaled, grid.round);
+      else total = roundNote(total, grid.round);
+    }
     const short = scaled != null ? `${fmtNum(scaled)}/${grid.scaleTo}` : `${fmtNum(total)}/${fmtNum(max)}`;
     const extras = [malusPts ? `malus − ${fmtNum(malusPts)}` : '', latePts ? `retard − ${fmtNum(latePts)}` : '', part ? `bonus ${part > 0 ? '+' : '−'} ${fmtNum(Math.abs(part))}` : ''].filter(Boolean).join(', ');
     const detail = extras ? `${fmtNum(rawTotal)} / ${fmtNum(max)} points, ${extras}` : `${fmtNum(total)} / ${fmtNum(max)} points`;
@@ -550,7 +645,11 @@ export function computeResult(grid, evaluation = {}) {
         : scaled != null
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo}`
         : `Note : ${fmtNum(total)} / ${fmtNum(max)}${extras ? ` (${extras})` : ''}`;
-    return { complete, total, max, scaled, short, lines, totalLine, minus, part, late, latePts };
+    // critères notés (« 9 / 14 critères notés »), niveau global et sous-notes
+    const scored = grid.criteria.filter(c => evaluation[c.id] != null).length;
+    const level = scored ? bandOf(grid, scaled != null ? scaled : total) : null;
+    const reports = scored ? reportValues(grid, evaluation) : [];
+    return { complete, total, max, scaled, short, lines, totalLine: totalLine + (grid.round === 0.5 ? ' (arrondie au demi-point)' : grid.round === 1 ? ' (arrondie au point)' : ''), minus, part, late, latePts, scored, level, reports };
   } else {
     const levels = grid.levels && grid.levels.length ? grid.levels : DEFAULT_LEVELS;
     let complete = true,
@@ -574,7 +673,18 @@ export function resultText(grid, evaluation) {
   const r = computeResult(grid, evaluation);
   if (r.mark) return r.totalLine;
   if (!r.lines.length) return '';
-  return ['Évaluation :', ...r.lines.map(l => (l.part ? `\n${l.label}${l.value ? ' : ' + l.value : ''}` : `${l.sub ? '   ' : ''}- ${l.label} : ${l.value}${l.comment ? `\n${l.sub ? '   ' : ''}  ${l.comment.replace(/\n/g, ' ')}` : ''}`)), r.totalLine].join('\n');
+  const x = gridExtras(grid, evaluation);
+  const out = [];
+  if (x.fields.length) out.push(...x.fields.map(f => `${f.label} : ${f.value}`), '');
+  out.push('Évaluation :', ...r.lines.map(l => (l.part ? `\n${l.label}${l.value ? ' : ' + l.value : ''}` : `${l.sub ? '   ' : ''}- ${l.label} : ${l.value}${l.comment ? `\n${l.sub ? '   ' : ''}  ${l.comment.replace(/\n/g, ' ')}` : ''}`)), r.totalLine);
+  if (r.level) out.push(`Niveau global : ${r.level}`);
+  for (const rp of r.reports || []) out.push(`${rp.label} : ${rp.text}`);
+  if (x.flags.length) out.push('', 'Points de vigilance :', ...x.flags.map(f => `- ${f}`));
+  if (x.summary && x.summary.todo < x.summary.total) {
+    out.push('', `Check-list : ${x.summary.text}`);
+    for (const c of x.checks) if (!c.head && c.status && c.status !== 'Présente et conforme' && c.status !== 'Non concernée') out.push(`- ${c.label} : ${c.status.toLowerCase()}${c.remark ? ' (' + c.remark.replace(/\n/g, ' ') + ')' : ''}`);
+  }
+  return out.join('\n');
 }
 
 // Note ramenée sur 20 (grilles en points seulement), ou null.
