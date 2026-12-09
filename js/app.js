@@ -3,7 +3,7 @@ import {
   esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName, membersOf,
   computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
-  busy, gridSections, isAverage, averageTop, noteOn20, markOf,
+  busy, gridSections, isAverage, averageTop, noteOn20, markOf, lateDays, lateLabel,
 } from './util.js';
 import { mountEditor } from './editor.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -875,7 +875,7 @@ async function assignmentView(id) {
     const g = groupOf(s.id);
     const absent = !!(c && c.evaluation && c.evaluation._mark === 'absent');
     return `<div class="list-item${inProgress(c) ? ' doing' : ''}${absent ? ' absent' : ''}">
-      <a class="li-main" href="#/corriger/${id}/${s.id}"><b>${esc(studentName(s))}</b><small>${statusLabel(c, a)}${g ? ' · 👥 ' + esc(g.name) + (c && c.override ? ' (note individualisée)' : '') : ''}${c && c.fileName ? ' · ' + esc(c.fileName) : ''}</small></a>
+      <a class="li-main" href="#/corriger/${id}/${s.id}"><b>${esc(studentName(s))}</b><small>${statusLabel(c, a)}${!absent && c && lateDays(c.evaluation) ? ' · <span class="late-tag">⏰ ' + lateLabel(lateDays(c.evaluation)) + '</span>' : ''}${g ? ' · 👥 ' + esc(g.name) + (c && c.override ? ' (note individualisée)' : '') : ''}${c && c.fileName ? ' · ' + esc(c.fileName) : ''}</small></a>
       <div class="li-side row">
         ${!absent && r && r.short && (c.status === 'done' || Object.keys(c.evaluation || {}).length) ? `<span class="score ${c.status === 'done' ? '' : 'partial'}">${esc(r.short)}</span>` : ''}
         <button class="btn small abs-btn${absent ? ' on' : ''}" data-abs="${s.id}" aria-pressed="${absent}" title="${absent ? 'Retirer « Absent »' : 'Marquer absent : pas de note, hors moyenne'}">🚫 Absent</button>

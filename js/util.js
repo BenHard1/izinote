@@ -439,6 +439,11 @@ export function appliedMalus(grid, evaluation = {}) {
   return ((grid && grid.mode === 'note' && grid.maluses) || []).filter(m => evaluation && evaluation[m.id]);
 }
 
+// Jours de retard d'un devoir à rendre (evaluation._late) : chaque jour retire LATE_PTS point de la note finale.
+export const LATE_PTS = 1;
+export const lateDays = evaluation => Math.max(0, Math.round(+(evaluation && evaluation._late) || 0));
+export const lateLabel = n => `${n} jour${n > 1 ? 's' : ''} de retard`;
+
 // Résultat d'une évaluation : { complete, total, max, scaled, text, short }
 // Élève absent (pas de note, hors moyenne) ou devoir non rendu (0) : evaluation._mark = 'absent' | 'missing'.
 export const MARKS = { absent: 'Absent', missing: 'Non rendu' };
@@ -516,8 +521,13 @@ export function computeResult(grid, evaluation = {}) {
     let scaled = !avg && grid.scaleTo && max ? (total / max) * grid.scaleTo : null;
     // Malus (ex. « Excès d'IA : −1 ») : retirés de la note finale (sur 20 si la note est ramenée sur 20).
     const malus = appliedMalus(grid, evaluation);
-    const minus = malus.reduce((t, m) => t + (+m.pts || 0), 0);
+    const malusPts = malus.reduce((t, m) => t + (+m.pts || 0), 0);
     for (const m of malus) lines.push({ label: m.label, value: `− ${fmtNum(+m.pts || 0)}`, malus: true });
+    // Retard (evaluation._late = nombre de jours) : un jour de retard, un point en moins.
+    const late = lateDays(evaluation);
+    const latePts = late * LATE_PTS;
+    if (late) lines.push({ label: `Retard : ${late} jour${late > 1 ? "s" : ""}`, value: `− ${fmtNum(latePts)}`, malus: true, late: true });
+    const minus = malusPts + latePts;
     // Bonus cochés (evaluation._bonus = ids) et participation individuelle (± points, travail de groupe).
     const bonus = appliedBonus(grid, evaluation);
     for (const bn of bonus) lines.push({ label: bn.label, value: `+ ${fmtNum(+bn.pts || 0)}`, bonus: true });
@@ -531,7 +541,7 @@ export function computeResult(grid, evaluation = {}) {
       else total = Math.min(top, Math.max(0, total - minus + part));
     }
     const short = scaled != null ? `${fmtNum(scaled)}/${grid.scaleTo}` : `${fmtNum(total)}/${fmtNum(max)}`;
-    const extras = [minus ? `malus − ${fmtNum(minus)}` : '', part ? `bonus ${part > 0 ? '+' : '−'} ${fmtNum(Math.abs(part))}` : ''].filter(Boolean).join(', ');
+    const extras = [malusPts ? `malus − ${fmtNum(malusPts)}` : '', latePts ? `retard − ${fmtNum(latePts)}` : '', part ? `bonus ${part > 0 ? '+' : '−'} ${fmtNum(Math.abs(part))}` : ''].filter(Boolean).join(', ');
     const detail = extras ? `${fmtNum(rawTotal)} / ${fmtNum(max)} points, ${extras}` : `${fmtNum(total)} / ${fmtNum(max)} points`;
     const totalLine = avg
       ? `Note : ${fmtNum(total)} / ${fmtNum(max)} (moyenne des ${grid.criteria.length} parties${extras ? ', ' + extras : ''})`
@@ -540,7 +550,7 @@ export function computeResult(grid, evaluation = {}) {
         : scaled != null
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo}`
         : `Note : ${fmtNum(total)} / ${fmtNum(max)}${extras ? ` (${extras})` : ''}`;
-    return { complete, total, max, scaled, short, lines, totalLine, minus, part };
+    return { complete, total, max, scaled, short, lines, totalLine, minus, part, late, latePts };
   } else {
     const levels = grid.levels && grid.levels.length ? grid.levels : DEFAULT_LEVELS;
     let complete = true,

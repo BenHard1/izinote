@@ -1,5 +1,5 @@
 // Écran de correction : affichage du PDF, annotation au stylet, grille, commentaire (écrit ou dicté).
-import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE } from './util.js';
+import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, LEVEL_SCALE, lateDays, lateLabel, LATE_PTS } from './util.js';
 import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -1206,6 +1206,19 @@ export async function mountEditor(root, ctx) {
         .map(m => `<button class="lvl malus ${copy.evaluation[m.id] ? 'on' : ''}" data-p="malus" data-c="${m.id}">${esc(m.label)} − ${fmtNum(m.pts)}</button>`)
         .join('')}</div></div>`;
     }
+    // jours de retard (devoirs, projets et travaux de groupe à rendre, grilles en points) : 1 jour = 1 point en moins
+    if (grid && grid.mode === 'note' && grid.criteria && grid.criteria.length && ctx.kind !== 'oral' && ctx.kind !== 'controle' && !ctx.free) {
+      const late = lateDays(copy.evaluation);
+      if (ctx.groupMember && !copy.override)
+        gridHtml += late ? `<div class="crit late-sec"><div class="crit-label">Retard</div><p class="muted small">⏰ ${lateLabel(late)} (celui du groupe) : − ${fmtNum(late * LATE_PTS)} sur la note.</p></div>` : '';
+      else
+        gridHtml += `<div class="crit late-sec"><div class="crit-label">Retard</div><div class="part-row"><span class="part-name">⏰ Jours de retard <small class="muted">(1 jour = − ${fmtNum(LATE_PTS)} pt)</small></span><div class="stepper">
+          <button class="icon-btn" data-p="late" data-d="-1" title="Un jour de moins" aria-label="Un jour de retard en moins" ${late ? '' : 'disabled'}>−</button>
+          <span class="part-val ${late ? 'minus' : ''}">${late}</span>
+          <button class="icon-btn" data-p="late" data-d="1" title="Un jour de plus" aria-label="Un jour de retard en plus">+</button></div></div>${
+          late ? `<p class="late-note small">${lateLabel(late)} : − ${fmtNum(late * LATE_PTS)} point${late * LATE_PTS > 1 ? 's' : ''} sur la note finale (minimum 0).</p>` : ''
+        }</div>`;
+    }
     // participation individuelle (travaux de groupe, grilles en points)
     const partRow = (key, name, v) => `<div class="part-row"><span class="part-name">${esc(name)}</span><div class="stepper">
         <button class="icon-btn" data-p="part" data-k="${key}" data-d="-0.5" title="Retirer un demi-point">−</button>
@@ -1503,6 +1516,14 @@ export async function mountEditor(root, ctx) {
             copy.markedDone = true;
           }
         }
+        renderPanel();
+        changed();
+        return;
+      }
+      case 'late': {
+        const v = Math.max(0, lateDays(copy.evaluation) + +b.dataset.d);
+        if (v) copy.evaluation._late = v;
+        else delete copy.evaluation._late;
         renderPanel();
         changed();
         return;

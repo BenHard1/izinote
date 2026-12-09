@@ -781,3 +781,6 @@ button.doc-name.linkish { background: none; border: none; padding: 0; font-famil
   .panel-tab .pt-label { writing-mode: horizontal-tb; transform: none; }
   .editor:not(.panel-open) .panel-tab { width: auto; height: 34px; }
 }
+.late-sec .crit-label { color: var(--danger); }
+.late-note { color: var(--danger); margin: 2px 0 0; }
+.late-tag { color: var(--danger); font-weight: 600; }
