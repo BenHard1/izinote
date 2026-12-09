@@ -9,7 +9,8 @@ import { attachTextTools } from './richtext.js';
 const MAX_MB = 24; // limite Gmail : 25 Mo par mail, encodage compris
 const sizeMb = n => (n < 1048576 ? Math.max(1, Math.round(n / 1024)) + ' Ko' : (n / 1048576).toFixed(1).replace('.', ',') + ' Mo');
 
-export async function distributeDialog(cls, students, onDone) {
+// opts (facultatif) : { title, intro, subject, body, checked: Set d'ids cochés au départ (sinon tous), notes: { id: texte affiché sous le nom } }
+export async function distributeDialog(cls, students, onDone, opts = {}) {
   const settings = await db.getSettings();
   if (!settings.googleClientId) {
     toast('Reliez d’abord votre Gmail dédié dans les Réglages.', 'error');
@@ -20,14 +21,19 @@ export async function distributeDialog(cls, students, onDone) {
   const without = students.filter(s => !s.email);
   const files = [];
   const sign = settings.teacherName ? `\n\n${settings.teacherName}` : '';
+  const isOn = s => !opts.checked || opts.checked.has(s.id);
+  const note = s => (opts.notes && opts.notes[s.id] ? ` · ${esc(opts.notes[s.id])}` : '');
+  // cochés d'abord quand une sélection est proposée
+  if (opts.checked) withMail.sort((x, y) => isOn(y) - isOn(x));
 
   await modal({
-    title: `Envoyer un document – ${cls.name}`,
+    title: opts.title || `Envoyer un document – ${cls.name}`,
     wide: true,
     body: `
+      ${opts.intro ? `<p>${opts.intro}</p>` : ''}
       <p class="muted">Un seul mail est envoyé, avec les élèves en <b>copie cachée</b> : chacun le reçoit sans voir les adresses des autres.</p>
-      <label class="field"><span>Objet</span><input class="input" id="dSubject" placeholder="Ex. Cours du 12 novembre"></label>
-      <label class="field"><span>Message</span><textarea class="input" id="dBody" rows="6">Bonjour à tous,\n\nVous trouverez ci-joint \n${esc(sign)}</textarea></label>
+      <label class="field"><span>Objet</span><input class="input" id="dSubject" placeholder="Ex. Cours du 12 novembre" value="${esc(opts.subject || '')}"></label>
+      <label class="field"><span>Message</span><textarea class="input" id="dBody" rows="6">${opts.body != null ? esc(opts.body + sign) : `Bonjour à tous,\n\nVous trouverez ci-joint \n${esc(sign)}`}</textarea></label>
       <div class="row wrap"><button type="button" class="btn small" id="dMic">🎙 Dicter</button></div>
       <div class="field"><span>Pièces jointes</span>
         <div id="dFiles" class="file-chips"></div>
@@ -36,8 +42,8 @@ export async function distributeDialog(cls, students, onDone) {
       <div class="field"><span>Destinataires <small class="muted" id="dCount"></small></span>
         <div class="row wrap"><button type="button" class="linkbtn" id="dAll">tout cocher</button> · <button type="button" class="linkbtn" id="dNone">tout décocher</button></div>
         <div class="send-list">${withMail
-          .map(s => `<label class="send-row"><input type="checkbox" data-s="${s.id}" checked><span class="sr-name">${esc(studentName(s))}<small>${esc(s.email)}</small></span></label>`)
-          .join('')}${without.map(s => `<label class="send-row disabled"><input type="checkbox" disabled><span class="sr-name">${esc(studentName(s))}<small>pas d’e-mail</small></span></label>`).join('')}</div>
+          .map(s => `<label class="send-row"><input type="checkbox" data-s="${s.id}"${isOn(s) ? ' checked' : ''}><span class="sr-name">${esc(studentName(s))}<small>${esc(s.email)}${note(s)}</small></span></label>`)
+          .join('')}${without.map(s => `<label class="send-row disabled"><input type="checkbox" disabled><span class="sr-name">${esc(studentName(s))}<small>pas d’e-mail${note(s)}</small></span></label>`).join('')}</div>
       </div>`,
     actions: [{ label: 'Annuler', value: null }, { label: 'Envoyer', value: 'send', cls: 'primary' }],
     onOpen: (w, close) => {

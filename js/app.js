@@ -911,6 +911,7 @@ async function assignmentView(id) {
       ${canListGrades(a) ? `<button class="btn ${isExam ? 'primary' : ''}" id="gradeList">📝 Saisir les notes en liste</button>` : ''}
       ${canSplitParts(a) ? `<button class="btn" id="splitParts">✂ ${isSplit(a) ? `Parties du devoir (${grid.criteria.length})` : 'Décomposer en parties'}</button>` : ''}
       ${isOral || isGroup ? `<button class="btn" id="wheel">🎡 Roue du hasard (ordre de passage)</button><button class="btn" id="timer">⏱ Chronomètre</button>` : ''}
+      ${isOral || isGroup ? '' : `<button class="btn" id="remind" title="Mail aux élèves qui n’ont encore aucun document (ni déposé, ni importé)">📭 Relancer les élèves sans copie</button>`}
       ${isOral || isGroup ? '' : `<button class="btn" id="import">📄 Importer des copies (PDF${isExam ? ', facultatif' : ''})</button>`}
       <button class="btn ${isExam ? '' : 'primary'}" id="send" ${done ? '' : 'disabled'}>✉ Envoyer ${isExam ? 'les notes (facultatif)' : isOral || isGroup ? 'les résultats' : 'les corrections'}</button>
       <button class="btn ghost" id="dlAll" ${done ? '' : 'disabled'}>⬇ Télécharger les fiches</button>
@@ -956,6 +957,7 @@ async function assignmentView(id) {
     attach: async (sid, files) => attachPdf(copyOf(sid) || (await getOrCreateCopy(a.id, sid)), files, true),
   });
   if ($('#import')) $('#import').onclick = () => bulkImport(a, students, copies);
+  if ($('#remind')) $('#remind').onclick = () => remindMissing(a, cls, students, copyOf);
   if ($('#wheel')) $('#wheel').onclick = () => wheelDialog(a, students, () => router());
   if ($('#timer')) $('#timer').onclick = () => openTimer();
   if ($('#gradeList')) $('#gradeList').onclick = () => openGradeList(a, students, copies, () => router());
@@ -1551,6 +1553,53 @@ async function downloadAll(a, cls, students, copies) {
     }
   }
   b.done();
+}
+
+// ---------------- Relance des élèves sans copie ----------------
+// Cochés : les élèves sans aucun document (ni copie importée par le professeur, ni fichier déposé dans
+// l'espace de dépôt pas encore récupéré), hors absents et hors copies déjà notées. Le professeur relit la liste et le message.
+async function remindMissing(a, cls, students, copyOf) {
+  const st = await db.getSettings();
+  if (!st.googleClientId) return toast('Reliez d’abord votre Gmail dédié dans les Réglages.', 'error');
+  let deposited = new Set();
+  let depotNote = '';
+  if (a.depot && sched.hasRelay(st)) {
+    const b = busy('Vérification des dépôts…');
+    try {
+      deposited = await depot.depositedIds(a, st);
+    } catch (e) {
+      console.warn(e);
+      depotNote = ' <span class="warn">(espace de dépôt injoignable : les dépôts pas encore récupérés n’ont pas pu être vérifiés)</span>';
+    } finally {
+      b.done();
+    }
+  }
+  const notes = {};
+  const missing = new Set();
+  for (const s of students) {
+    const c = copyOf(s.id);
+    const mk = c && c.evaluation && c.evaluation._mark;
+    if (mk === 'absent') notes[s.id] = '🚫 absent';
+    else if (c && c.pdf) notes[s.id] = 'copie reçue';
+    else if (deposited.has(s.id)) notes[s.id] = 'fichier déposé (pas encore récupéré)';
+    else if (c && c.status === 'done' && mk !== 'missing') notes[s.id] = 'déjà évalué';
+    else {
+      notes[s.id] = '📭 aucun document';
+      missing.add(s.id);
+    }
+  }
+  if (!missing.size) return toast('Tous les élèves ont un document pour ce devoir ✓', 'success');
+  const withMail = students.filter(s => missing.has(s.id) && s.email).length;
+  const due = a.dueDate ? new Date(a.dueDate + 'T12:00:00').toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : '';
+  const open = depot.hasDepot(a);
+  distributeDialog(cls, students, () => router(), {
+    title: `Relancer les élèves sans copie – ${a.title}`,
+    intro: `<b>${missing.size} élève${missing.size > 1 ? 's' : ''}</b> n’${missing.size > 1 ? 'ont' : 'a'} encore aucun document pour ce devoir${withMail < missing.size ? ` (dont ${missing.size - withMail} sans adresse e-mail)` : ''} : ${missing.size > 1 ? 'ils sont cochés' : 'il est coché'}. Vérifiez la liste et le message avant d’envoyer.${depotNote}`,
+    subject: `Relance : ${a.title}`,
+    body: `Bonjour,\n\nJe n’ai pas encore reçu votre travail « ${a.title} »${due ? `, à rendre pour le ${due}` : ''}. Merci de me le rendre au plus vite${open ? ', en le déposant sur votre page de dépôt personnelle (lien reçu dans le mail du devoir)' : ''}.\n\nSi vous l’avez déjà rendu, ne tenez pas compte de ce message.`,
+    checked: missing,
+    notes,
+  });
 }
 
 // ---------------- Envoi des corrections par Gmail ----------------
