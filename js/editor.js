@@ -1,5 +1,5 @@
 // Écran de correction : affichage du PDF, annotation au stylet, grille, commentaire (écrit ou dicté).
-import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, scaleOf, CHECK_STATUSES, checkSummary, lateDays, lateLabel, LATE_PTS } from './util.js';
+import { esc, $, $$, modal, toast, busy, confirmBox, attachDictation, speechSupported, computeResult, fmtNum, parseNum, studentName, download, pickFiles, imageToDataUrl, gridSections, hasParts, scaleOf, partMode, critMode, levelsOf, CHECK_STATUSES, checkSummary, lateDays, lateLabel, LATE_PTS } from './util.js';
 import { attachTextTools } from './richtext.js';
 import { openTimer } from './timer.js';
 import { buildCorrectedPdf, correctedFileName } from './pdfexport.js';
@@ -1087,6 +1087,23 @@ export async function mountEditor(root, ctx) {
     if (!v && !ccOpen.has(c.id)) return `<button type="button" class="linkbtn small cc-add" data-p="cc" data-c="${c.id}">💬 Ajouter un commentaire</button>`;
     return `<textarea class="input cc-text" data-cc="${c.id}" rows="2" placeholder="Commentaire sur « ${esc(c.label)} » (facultatif)">${esc(v)}</textarea>`;
   };
+  // sous-total d'une partie : points, ou nombre de compétences acquises pour une partie en acquis / non acquis
+  const partSub = (grid, sec) => {
+    if (partMode(grid, sec.part) === 'acquis') {
+      const lv = levelsOf(grid);
+      return `${sec.criteria.filter(c => copy.evaluation[c.id] === lv.length - 1).length} / ${sec.criteria.length} acquis`;
+    }
+    const pm = sec.criteria.reduce((t, c) => t + (+c.max || 0), 0);
+    const filled = sec.criteria.filter(c => copy.evaluation[c.id] != null);
+    return `${filled.length ? fmtNum(filled.reduce((t, c) => t + copy.evaluation[c.id], 0)) : '–'} / ${fmtNum(pm)}`;
+  };
+  // boutons de niveaux d'une compétence (acquis / non acquis)
+  const levelBtns = (grid, c) => {
+    const levels = levelsOf(grid);
+    return `<div class="levels">${levels
+      .map((l, i) => `<button class="lvl lvl-${Math.round((i / Math.max(1, levels.length - 1)) * 2)} ${copy.evaluation[c.id] === i ? 'on' : ''}" data-p="lvl" data-c="${c.id}" data-l="${i}">${esc(l)}</button>`)
+      .join('')}</div>`;
+  };
   function critList(grid, item0, { rows = false } = {}) {
     const item = rows ? item0 : c => item0(c).replace(/<\/div>\s*$/, ccHtml(c) + '</div>');
     if (rows) {
@@ -1098,9 +1115,7 @@ export async function mountEditor(root, ctx) {
           .map(sec => {
             const body = sec.criteria.map(item).join('');
             if (!sec.part || !hasParts(grid)) return body;
-            const pm = sec.criteria.reduce((t, c) => t + (+c.max || 0), 0);
-            const filled = sec.criteria.filter(c => copy.evaluation[c.id] != null);
-            return `<div class="grid-part rows"><div class="gp-title"><h4>${esc(sec.part.label)}</h4><span class="gp-line"></span><span class="part-sub">${filled.length ? fmtNum(filled.reduce((t, c) => t + copy.evaluation[c.id], 0)) : '–'} / ${fmtNum(pm)}</span></div>${body}</div>`;
+            return `<div class="grid-part rows"><div class="gp-title"><h4>${esc(sec.part.label)}</h4><span class="gp-line"></span><span class="part-sub">${partSub(grid, sec)}</span></div>${body}</div>`;
           })
           .join('')
       );
@@ -1109,9 +1124,7 @@ export async function mountEditor(root, ctx) {
     return gridSections(grid)
       .map(sec => {
         if (!sec.part) return sec.criteria.map(item).join('');
-        const pm = sec.criteria.reduce((t, c) => t + (+c.max || 0), 0);
-        const filled = sec.criteria.filter(c => copy.evaluation[c.id] != null);
-        const sub = grid.mode === 'note' ? `<span class="part-sub">${filled.length ? fmtNum(filled.reduce((t, c) => t + copy.evaluation[c.id], 0)) : '–'} / ${fmtNum(pm)}</span>` : '';
+        const sub = grid.mode === 'note' || partMode(grid, sec.part) === 'note' ? `<span class="part-sub">${partSub(grid, sec)}</span>` : '';
         return `<div class="grid-part"><div class="grid-part-head"><b>${esc(sec.part.label)}</b>${sub}</div>${sec.criteria.map(item).join('')}</div>`;
       })
       .join('');
@@ -1172,7 +1185,11 @@ export async function mountEditor(root, ctx) {
       const lv = copy.evaluation._lv || {};
       gridHtml = critList(
         grid,
-        c => `<div class="crow">
+        c =>
+          critMode(grid, c) === 'acquis'
+            ? `<div class="crow crow-acq"><div class="crow-name"><div class="crit-label">${esc(c.label)}</div>${descHtml(c)}${levelBtns(grid, c)}</div><div class="crow-note"></div>
+          <div class="crow-ccw"><textarea class="input cc-text crow-cc" data-cc="${c.id}" rows="2" placeholder="Commentaire" aria-label="Commentaire ${esc(c.label)}">${esc(cc[c.id] || '')}</textarea></div></div>`
+            : `<div class="crow">
           <div class="crow-name"><div class="crit-label">${esc(c.label)}</div>${descHtml(c)}${
             grid.levelScale
               ? `<div class="scale">${scaleOf(grid).map(
@@ -1185,10 +1202,13 @@ export async function mountEditor(root, ctx) {
         </div>`,
         { rows: true }
       );
-    } else if (grid.mode === 'note') {
-      gridHtml = critList(
-        grid,
-        c => `<div class="crit">
+    } else {
+      gridHtml = critList(grid, c =>
+        critMode(grid, c) === 'acquis'
+          ? `<div class="crit">
+          <div class="crit-label">${esc(c.label)}</div>${descHtml(c)}
+          ${levelBtns(grid, c)}</div>`
+          : `<div class="crit">
           <div class="crit-label">${esc(c.label)}</div>${descHtml(c)}
           <div class="stepper">
             <button class="icon-btn" data-p="minus" data-c="${c.id}">−</button>
@@ -1197,16 +1217,6 @@ export async function mountEditor(root, ctx) {
             <button class="icon-btn" data-p="plus" data-c="${c.id}">+</button>
             <button class="icon-btn" data-p="full" data-c="${c.id}" title="Tous les points">✓</button>
           </div></div>`
-      );
-    } else {
-      const levels = grid.levels;
-      gridHtml = critList(
-        grid,
-        c => `<div class="crit">
-          <div class="crit-label">${esc(c.label)}</div>${descHtml(c)}
-          <div class="levels">${levels
-            .map((l, i) => `<button class="lvl lvl-${Math.round((i / Math.max(1, levels.length - 1)) * 2)} ${copy.evaluation[c.id] === i ? 'on' : ''}" data-p="lvl" data-c="${c.id}" data-l="${i}">${esc(l)}</button>`)
-            .join('')}</div></div>`
       );
     }
     // malus à cocher (grilles en points)
@@ -1294,8 +1304,8 @@ export async function mountEditor(root, ctx) {
     if (mark)
       gridHtml = `${markBar}<p class="mark-note">${mark === 'absent' ? 'Élève absent : pas de note, l’évaluation ne compte pas dans sa moyenne.' : 'Devoir non rendu : note de 0, qui compte dans la moyenne.'} Touchez à nouveau le bouton pour annuler.</p>`;
     else gridHtml = markBar + gridHtml;
-    if (!mark && grid && grid.mode === 'note' && (res.level || (res.reports || []).length || grid.levelScale || (grid.bands || []).length)) {
-      gridHtml += `<div class="crit note-sum"><div class="part-row"><span class="part-name"><b>${res.scaled != null ? 'Note sur ' + fmtNum(grid.scaleTo) : 'Total'}</b> <small class="muted">${res.scored} / ${grid.criteria.length} critères notés${grid.round === 0.5 ? ', arrondie au demi-point' : grid.round === 1 ? ', arrondie au point' : ''}</small></span><span class="score ${res.complete ? '' : 'partial'}">${esc(res.short)}</span></div>
+    if (!mark && grid && res.max != null && (res.acqN || res.level || (res.reports || []).length || grid.levelScale || (grid.bands || []).length)) {
+      gridHtml += `<div class="crit note-sum"><div class="part-row"><span class="part-name"><b>${res.scaled != null ? 'Note sur ' + fmtNum(grid.scaleTo) : 'Total'}</b> <small class="muted">${res.scored} / ${grid.criteria.filter(c => critMode(grid, c) === 'note').length} critères notés${res.acqN ? ` · ${res.acqOk} / ${res.acqN} acquis` : ''}${grid.round === 0.5 ? ', arrondie au demi-point' : grid.round === 1 ? ', arrondie au point' : ''}</small></span><span class="score ${res.complete ? '' : 'partial'}">${esc(res.short)}</span></div>
         ${(grid.bands || []).length ? `<div class="part-row"><span class="part-name">Niveau global</span><b>${esc(res.level || '–')}</b></div>` : ''}
         ${(res.reports || []).map(rp => `<div class="part-row"><span class="part-name">${esc(rp.label)} <small class="muted">(${esc(rp.range)})</small></span><b class="nowrap">${esc(rp.text)}</b></div>`).join('')}</div>`;
     }

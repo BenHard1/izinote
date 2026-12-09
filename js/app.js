@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import {
   esc, $, $$, modal, form, toast, progressPill, confirmBox, confirmTyped, pickFiles, download, normalize, studentName, membersOf,
-  computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS, LEVEL_SCALE, E6_SCALE, FASUP_BANDS, critName,
+  computeResult, resultText, newGrid, fmtNum, parseNum, fmtDate, DEFAULT_LEVELS, LEVEL_SCALE, E6_SCALE, FASUP_BANDS, critName, partMode, critMode, critPts, isScored,
   KINDS, kindLabel, noCopyKind, noteGrid, imageToDataUrl, dateOf, shortDate,
   busy, gridSections, isAverage, averageTop, noteOn20, markOf, lateDays, lateLabel,
 } from './util.js';
@@ -848,7 +848,7 @@ async function assignmentView(id) {
 
   // Moyenne de la classe pour ce devoir : notes des fiches terminées, absents exclus, non rendus comptés 0
   // (mêmes règles que la moyenne de l'élève). Affichée sur l'échelle du devoir.
-  const top = grid.mode === 'note' && grid.criteria.length ? (isAverage(grid) ? averageTop(grid) : +grid.scaleTo || grid.criteria.reduce((t, c) => t + (+c.max || 0), 0)) : 0;
+  const top = isScored(grid) ? (isAverage(grid) ? averageTop(grid) : +grid.scaleTo || grid.criteria.reduce((t, c) => t + critPts(grid, c), 0)) : 0;
   const notes = top
     ? students
         .map(s => copyOf(s.id))
@@ -1949,7 +1949,7 @@ async function gridView(kind, id) {
   // une ligne de critère (i : sa place dans grid.criteria), avec ses indicateurs (« ce que je vérifie ») en dessous
   const critRow = (c, i, first) => `<div class="crit-block"><div class="crit-edit">
           <input class="input" data-label="${i}" value="${esc(c.label)}" placeholder="${grid.mode === 'note' ? 'Ex. 1.1 Qualité de la rédaction' : 'Ex. Savoir argumenter'}">
-          ${grid.mode === 'note' ? `<input class="input num" data-max="${i}" inputmode="decimal" value="${fmtNum(c.max)}" title="Points"> <span class="muted">pts</span>` : ''}
+          ${critMode(grid, c) === 'note' ? `<input class="input num" data-max="${i}" inputmode="decimal" value="${fmtNum(c.max)}" title="Points"> <span class="muted">pts</span>` : ''}
           <button class="icon-btn ${c.desc ? 'on' : ''}" data-desc="${i}" title="Indicateurs : ce que je vérifie (facultatif)">📝</button>
           <button class="icon-btn" data-up="${i}" ${first ? 'disabled' : ''} title="Monter">↑</button>
           <button class="icon-btn" data-del="${i}" title="Supprimer">✕</button></div>
@@ -1965,13 +1965,15 @@ async function gridView(kind, id) {
         if (!sec.part) return rows;
         const pi = grid.parts.indexOf(sec.part);
         const pts = sec.criteria.reduce((t, c) => t + (+c.max || 0), 0);
-        return `<div class="part-edit">
+        const pm = partMode(grid, sec.part);
+        return `<div class="part-edit ${pm === 'acquis' ? 'part-acq' : ''}">
           <div class="crit-edit part-head"><input class="input" data-plabel="${pi}" value="${esc(sec.part.label)}" placeholder="Ex. Partie 1 : Présentation de l’entreprise">
-            ${grid.mode === 'note' ? `<span class="muted small nowrap">${fmtNum(pts)} pts</span>` : ''}
+            ${pm === 'note' ? `<span class="muted small nowrap">${fmtNum(pts)} pts</span>` : ''}
+            <select class="input part-mode" data-pmode="${pi}" title="Cette partie est-elle notée ou en validation d’acquis ?"><option value="note" ${pm === 'note' ? 'selected' : ''}>Notée (points)</option><option value="acquis" ${pm === 'acquis' ? 'selected' : ''}>Acquis / non acquis</option></select>
             <button class="icon-btn" data-pup="${pi}" ${pi ? '' : 'disabled'} title="Monter la partie">↑</button>
             <button class="icon-btn" data-pdel="${pi}" title="Supprimer la partie (ses critères sont gardés)">✕</button></div>
           ${rows || '<p class="muted small">Aucun critère dans cette partie.</p>'}
-          <button class="btn small" data-addin="${sec.part.id}">+ ${grid.mode === 'note' ? 'Critère' : 'Compétence'} dans cette partie</button></div>`;
+          <button class="btn small" data-addin="${sec.part.id}">+ ${pm === 'note' ? 'Critère' : 'Compétence'} dans cette partie</button></div>`;
       })
       .join('');
   const render = () => {
@@ -2002,16 +2004,21 @@ async function gridView(kind, id) {
         <div class="row wrap"><button class="btn small" id="addSl">+ Niveau</button><button class="btn small ghost" data-spreset="std">Abs · Ins · AB · B · TB</button><button class="btn small ghost" data-spreset="e6">NE · NM · MP · BM · EM (E6 : 0, 15, 45, 75, 100 %)</button></div></div>`
           : ''
       }`
-          : `<div class="field"><span>Niveaux (du plus faible au plus fort)</span><div id="levels">${grid.levels
+          : ''
+      }
+      ${
+        grid.mode === 'acquis' || (grid.parts || []).some(p => partMode(grid, p) === 'acquis')
+          ? `<div class="field"><span>Niveaux ${grid.mode === 'note' ? 'des parties en acquis / non acquis ' : ''}(du plus faible au plus fort)</span><div id="levels">${grid.levels
               .map((l, i) => `<div class="crit-edit"><input class="input" data-lvl="${i}" value="${esc(l)}"><button class="icon-btn" data-dellvl="${i}" ${grid.levels.length <= 2 ? 'disabled' : ''}>✕</button></div>`)
               .join('')}</div><button class="btn small" id="addLvl">+ Niveau</button></div>`
+          : ''
       }
       <h2>${grid.mode === 'note' ? 'Critères' : 'Compétences évaluées'}</h2>
-      <p class="muted small">Pour une grille en plusieurs parties (ex. « Partie 1 : Présentation de l’entreprise »), ajoutez une partie puis ses critères${grid.mode === 'note' ? ' : le sous-total de chaque partie est calculé' : ''}.</p>
+      <p class="muted small">Pour une grille en plusieurs parties (ex. « Partie 1 : Présentation de l’entreprise »), ajoutez une partie puis ses critères${grid.mode === 'note' ? ' : le sous-total de chaque partie est calculé' : ''}. Chaque partie peut être <b>notée (points)</b> ou en <b>acquis / non acquis</b> (choix à droite de son titre), quel que soit le choix du haut.</p>
       <p class="muted small">📝 ajoute sous un critère ce que vous vérifiez (indicateurs observables) : vous les voyez en corrigeant. Pour une longue grille, « ✍ Saisir en texte » permet de tout taper ou coller d’un coup.</p>
       <div id="crits">${critsEditor()}</div>
       <div class="row wrap"><button class="btn" id="addC">+ ${grid.mode === 'note' ? 'Critère' : 'Compétence'}${(grid.parts || []).length ? ' sans partie' : ''}</button><button class="btn" id="addP">+ Partie</button><button class="btn ghost" id="txtGrid">✍ Saisir en texte</button></div>
-      ${grid.mode === 'note' && grid.criteria.length ? `<p class="muted">Total : ${fmtNum(grid.criteria.reduce((t, c) => t + (+c.max || 0), 0))} points · ${grid.criteria.length} critère${grid.criteria.length > 1 ? 's' : ''}</p>` : ''}
+      ${isScored(grid) ? `<p class="muted">Total : ${fmtNum(grid.criteria.reduce((t, c) => t + critPts(grid, c), 0))} points · ${grid.criteria.filter(c => critMode(grid, c) === 'note').length} critère${grid.criteria.filter(c => critMode(grid, c) === 'note').length > 1 ? 's' : ''} notés${grid.criteria.some(c => critMode(grid, c) === 'acquis') ? ` · ${grid.criteria.filter(c => critMode(grid, c) === 'acquis').length} en acquis / non acquis` : ''}</p>` : ''}
       ${
         grid.mode === 'note'
           ? `<h2>Note finale</h2>
@@ -2019,7 +2026,7 @@ async function gridView(kind, id) {
         .map(([v, t]) => `<option value="${v}" ${String(grid.round || '') === v ? 'selected' : ''}>${t}</option>`)
         .join('')}</select></label>
       <h3>Niveau global <small>(facultatif)</small></h3>
-      <p class="muted small">Affiché à côté de la note : le dernier niveau dont le seuil est atteint (note sur ${fmtNum(grid.scaleTo || grid.criteria.reduce((t, c) => t + (+c.max || 0), 0) || 20)}).</p>
+      <p class="muted small">Affiché à côté de la note : le dernier niveau dont le seuil est atteint (note sur ${fmtNum(grid.scaleTo || grid.criteria.reduce((t, c) => t + critPts(grid, c), 0) || 20)}).</p>
       <div id="bands">${(grid.bands || [])
         .map(
           (b, i) => `<div class="crit-edit"><span class="muted small nowrap">À partir de</span><input class="input num" data-bfrom="${i}" inputmode="decimal" value="${fmtNum(b.from)}"><input class="input" data-bandl="${i}" value="${esc(b.label)}" placeholder="Ex. Bonne maîtrise"><button class="icon-btn" data-banddel="${i}" title="Supprimer">✕</button></div>`
@@ -2086,6 +2093,7 @@ async function gridView(kind, id) {
   const read = () => {
     $$('[data-label]').forEach(i => (grid.criteria[+i.dataset.label].label = i.value));
     $$('[data-plabel]').forEach(i => (grid.parts[+i.dataset.plabel].label = i.value));
+    $$('[data-pmode]').forEach(i => (grid.parts[+i.dataset.pmode].mode = i.value));
     $$('[data-max]').forEach(i => (grid.criteria[+i.dataset.max].max = parseNum(i.value) ?? 0));
     $$('[data-lvl]').forEach(i => (grid.levels[+i.dataset.lvl] = i.value));
     $$('[data-mlabel]').forEach(i => (grid.maluses[+i.dataset.mlabel].label = i.value));
@@ -2149,7 +2157,7 @@ async function gridView(kind, id) {
       if (l.startsWith('#')) {
         const label = l.replace(/^#+\s*/, '').trim();
         const prev = (grid.parts || []).find(p => !usedP.has(p.id) && p.label === label);
-        if (label) parts.push((cur = { id: prev && reuse.length ? prev.id : db.uid(), label }));
+        if (label) parts.push((cur = { id: prev && reuse.length ? prev.id : db.uid(), label, ...(prev && prev.mode ? { mode: prev.mode } : {}) }));
         if (prev) usedP.add(prev.id);
         continue;
       }
@@ -2171,7 +2179,7 @@ async function gridView(kind, id) {
   const gridToText = () =>
     gridSections(grid)
       .map(sec =>
-        [sec.part && hasPartsNow() ? `## ${sec.part.label}` : '', ...sec.criteria.filter(c => c.label.trim()).map(c => c.label + (grid.mode === 'note' ? ' | ' + fmtNum(c.max) : '') + (c.desc ? '\n' + c.desc.split('\n').filter(x => x.trim()).map(x => '- ' + x.trim()).join('\n') : ''))]
+        [sec.part && hasPartsNow() ? `## ${sec.part.label}` : '', ...sec.criteria.filter(c => c.label.trim()).map(c => c.label + (critMode(grid, c) === 'note' ? ' | ' + fmtNum(c.max) : '') + (c.desc ? '\n' + c.desc.split('\n').filter(x => x.trim()).map(x => '- ' + x.trim()).join('\n') : ''))]
           .filter(Boolean)
           .join('\n')
       )
@@ -2206,6 +2214,7 @@ async function gridView(kind, id) {
   };
   const bind = () => {
     $('#txtGrid').onclick = textEntry;
+    $$('[data-pmode]').forEach(sel => (sel.onchange = () => (read(), render())));
     $$('[data-desc]').forEach(
       b =>
         (b.onclick = () => {
@@ -2397,7 +2406,8 @@ async function gridView(kind, id) {
       grid.maluses = (grid.maluses || []).filter(m => m.label.trim() && +m.pts);
       grid.bonuses = (grid.bonuses || []).filter(m => m.label.trim() && +m.pts);
       grid.levels = grid.levels.map(l => l.trim()).filter(Boolean);
-      if (grid.mode === 'acquis' && grid.levels.length < 2) return toast('Il faut au moins 2 niveaux.', 'error');
+      (grid.parts || []).forEach(p => p.mode === grid.mode && delete p.mode);
+      if ((grid.mode === 'acquis' || (grid.parts || []).some(p => p.mode === 'acquis')) && grid.levels.length < 2) return toast('Il faut au moins 2 niveaux.', 'error');
       grid.criteria.forEach(c => {
         c.desc = (c.desc || '').split('\n').map(x => x.trim()).filter(Boolean).join('\n');
         if (!c.desc) delete c.desc;
@@ -2415,7 +2425,7 @@ async function gridView(kind, id) {
       if (grid.bands) grid.bands.sort((x, y) => x.from - y.from);
       if (grid.reports) grid.reports = grid.reports.filter(rp => grid.criteria.some(c => c.id === rp.from) && grid.criteria.some(c => c.id === rp.to));
       if (!grid.checksTitle) delete grid.checksTitle;
-      if (grid.mode !== 'note') ['bands', 'reports', 'round', 'levelScale'].forEach(k => delete grid[k]);
+      if (!isScored(grid)) ['bands', 'reports', 'round', 'levelScale'].forEach(k => delete grid[k]);
       if (kind === 'devoir') {
         owner.grid = grid;
         await db.put('assignments', owner);

@@ -423,6 +423,17 @@ export function gridSections(grid) {
   for (const p of parts) out.push({ part: p, criteria: crits.filter(c => c.part === p.id) });
   return out;
 }
+// Mode d'une partie (part.mode = 'note' | 'acquis', sinon celui de la grille) et d'un critère (celui de sa partie).
+// Ex. grille notée avec une partie « validation d'acquis » sans points, ou l'inverse.
+export const partMode = (grid, part) => (part && (part.mode === 'note' || part.mode === 'acquis') ? part.mode : (grid && grid.mode) || 'note');
+export const critMode = (grid, c) => partMode(grid, c && c.part ? ((grid && grid.parts) || []).find(p => p.id === c.part) : null);
+export const isNoteCrit = (grid, c) => critMode(grid, c) === 'note';
+// points d'un critère (0 pour une compétence acquis / non acquis) et critères notés
+export const critPts = (grid, c) => (isNoteCrit(grid, c) ? +c.max || 0 : 0);
+export const noteCrits = grid => ((grid && grid.criteria) || []).filter(c => isNoteCrit(grid, c));
+// La grille donne-t-elle une note ? (au moins un critère noté)
+export const isScored = grid => noteCrits(grid).length > 0;
+export const levelsOf = grid => (grid && grid.levels && grid.levels.length ? grid.levels : DEFAULT_LEVELS);
 export const hasParts = grid => !!(grid && grid.parts && grid.parts.length && grid.criteria && grid.criteria.some(c => c.part && grid.parts.some(p => p.id === c.part)));
 
 // Bonus cochés pour une copie (evaluation._bonus = liste d'identifiants).
@@ -499,9 +510,9 @@ export function reportCriteria(grid, rp) {
   return cs.slice(i, j + 1);
 }
 export function reportValues(grid, evaluation = {}) {
-  if (!grid || grid.mode !== 'note') return [];
+  if (!grid || !isScored(grid)) return [];
   return (grid.reports || []).map(rp => {
-    const cs = reportCriteria(grid, rp);
+    const cs = reportCriteria(grid, rp).filter(c => isNoteCrit(grid, c));
     const max = cs.reduce((t, c) => t + (+c.max || 0), 0);
     const filled = cs.filter(c => evaluation[c.id] != null);
     const pts = filled.reduce((t, c) => t + evaluation[c.id], 0);
@@ -570,8 +581,8 @@ export function computeResult(grid, evaluation = {}) {
   const mark = markOf(evaluation);
   if (mark === 'absent') return { complete: true, short: 'Absent', lines: [], totalLine: 'Absent : pas de note pour cette évaluation.', mark };
   if (mark === 'missing') {
-    if (grid && grid.mode === 'note' && grid.criteria && grid.criteria.length) {
-      const max = isAverage(grid) ? averageTop(grid) : grid.criteria.reduce((t, c) => t + (+c.max || 0), 0);
+    if (grid && isScored(grid)) {
+      const max = isAverage(grid) ? averageTop(grid) : grid.criteria.reduce((t, c) => t + critPts(grid, c), 0);
       const top = isAverage(grid) ? max : grid.scaleTo || max;
       return { complete: true, total: 0, max, scaled: grid.scaleTo ? 0 : null, short: `0/${fmtNum(top)}`, lines: [], totalLine: `Devoir non rendu : 0 / ${fmtNum(top)}`, mark };
     }
@@ -579,12 +590,30 @@ export function computeResult(grid, evaluation = {}) {
   }
   if (!grid || !grid.criteria || !grid.criteria.length) return { complete: true, short: '', lines: [] };
   const lines = [];
-  if (grid.mode === 'note') {
+  if (isScored(grid)) {
     let total = 0,
       max = 0,
-      complete = true;
+      complete = true,
+      acqN = 0,
+      acqOk = 0;
+    const levels = levelsOf(grid);
     const sub = hasParts(grid);
     for (const sec of gridSections(grid)) {
+      // partie en acquis / non acquis : pas de points, chaque compétence avec son niveau
+      if (partMode(grid, sec.part) === 'acquis') {
+        if (sub && sec.part) {
+          const ok = sec.criteria.filter(c => evaluation[c.id] === levels.length - 1).length;
+          lines.push({ label: sec.part.label, value: `${ok} / ${sec.criteria.length} acquis`, part: true });
+        }
+        for (const c of sec.criteria) {
+          const v = evaluation[c.id];
+          acqN++;
+          if (v == null) complete = false;
+          else if (v === levels.length - 1) acqOk++;
+          lines.push({ label: c.label, value: v == null ? '–' : levels[v] || '–', sub: !!(sub && sec.part), comment: ccOf(evaluation, c.id) });
+        }
+        continue;
+      }
       // ligne de la partie avec son sous-total (« Partie 1 : 5 / 7 »)
       if (sub && sec.part) {
         const pm = sec.criteria.reduce((t, c) => t + (+c.max || 0), 0);
@@ -605,7 +634,7 @@ export function computeResult(grid, evaluation = {}) {
     if (avg) {
       // moyenne des parties notées, chacune ramenée sur la note finale
       const top = averageTop(grid);
-      const filled = grid.criteria.filter(c => evaluation[c.id] != null && +c.max > 0);
+      const filled = noteCrits(grid).filter(c => evaluation[c.id] != null && +c.max > 0);
       total = filled.length ? Math.round((filled.reduce((t, c) => t + evaluation[c.id] / +c.max, 0) / filled.length) * top * 100) / 100 : 0;
       max = top;
     }
@@ -639,19 +668,20 @@ export function computeResult(grid, evaluation = {}) {
     const extras = [malusPts ? `malus − ${fmtNum(malusPts)}` : '', latePts ? `retard − ${fmtNum(latePts)}` : '', part ? `bonus ${part > 0 ? '+' : '−'} ${fmtNum(Math.abs(part))}` : ''].filter(Boolean).join(', ');
     const detail = extras ? `${fmtNum(rawTotal)} / ${fmtNum(max)} points, ${extras}` : `${fmtNum(total)} / ${fmtNum(max)} points`;
     const totalLine = avg
-      ? `Note : ${fmtNum(total)} / ${fmtNum(max)} (moyenne des ${grid.criteria.length} parties${extras ? ', ' + extras : ''})`
+      ? `Note : ${fmtNum(total)} / ${fmtNum(max)} (moyenne des ${noteCrits(grid).length} parties${extras ? ', ' + extras : ''})`
       : scaled != null && (max !== grid.scaleTo || extras)
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo} (${detail})`
         : scaled != null
         ? `Note : ${fmtNum(scaled)} / ${grid.scaleTo}`
         : `Note : ${fmtNum(total)} / ${fmtNum(max)}${extras ? ` (${extras})` : ''}`;
     // critères notés (« 9 / 14 critères notés »), niveau global et sous-notes
-    const scored = grid.criteria.filter(c => evaluation[c.id] != null).length;
+    const scored = noteCrits(grid).filter(c => evaluation[c.id] != null).length;
     const level = scored ? bandOf(grid, scaled != null ? scaled : total) : null;
     const reports = scored ? reportValues(grid, evaluation) : [];
-    return { complete, total, max, scaled, short, lines, totalLine: totalLine + (grid.round === 0.5 ? ' (arrondie au demi-point)' : grid.round === 1 ? ' (arrondie au point)' : ''), minus, part, late, latePts, scored, level, reports };
+    const acqLine = acqN ? ` · compétences acquises : ${acqOk} / ${acqN}` : '';
+    return { complete, total, max, scaled, short, lines, totalLine: totalLine + (grid.round === 0.5 ? ' (arrondie au demi-point)' : grid.round === 1 ? ' (arrondie au point)' : '') + acqLine, minus, part, late, latePts, scored, level, reports, acqN, acqOk };
   } else {
-    const levels = grid.levels && grid.levels.length ? grid.levels : DEFAULT_LEVELS;
+    const levels = levelsOf(grid);
     let complete = true,
       acquired = 0;
     const sub = hasParts(grid);
@@ -661,7 +691,7 @@ export function computeResult(grid, evaluation = {}) {
         const v = evaluation[c.id];
         if (v == null) complete = false;
         else if (v === levels.length - 1) acquired++;
-        lines.push({ label: c.label, value: v == null ? '–' : levels[v], sub: !!(sub && sec.part), comment: ccOf(evaluation, c.id) });
+        lines.push({ label: c.label, value: v == null ? '–' : levels[v] || '–', sub: !!(sub && sec.part), comment: ccOf(evaluation, c.id) });
       }
     }
     const short = `${acquired}/${grid.criteria.length} acquis`;
@@ -689,11 +719,11 @@ export function resultText(grid, evaluation) {
 
 // Note ramenée sur 20 (grilles en points seulement), ou null.
 export function noteOn20(grid, evaluation = {}) {
-  if (!grid || grid.mode !== 'note' || !grid.criteria || !grid.criteria.length) return null;
+  if (!grid || !isScored(grid)) return null;
   if (markOf(evaluation) === 'absent') return null;
   if (markOf(evaluation) === 'missing') return 0;
   const r = computeResult(grid, evaluation);
-  if (!r.max || !Object.keys(evaluation || {}).some(k => grid.criteria.some(c => c.id === k))) return null;
+  if (!r.max || !Object.keys(evaluation || {}).some(k => noteCrits(grid).some(c => c.id === k))) return null;
   if (r.scaled != null) return (r.scaled / grid.scaleTo) * 20;
   return (r.total / r.max) * 20;
 }
@@ -703,7 +733,7 @@ export function resultCell(grid, evaluation = {}) {
   if (!grid || !grid.criteria || !grid.criteria.length) return '';
   const r = computeResult(grid, evaluation);
   if (markOf(evaluation) === 'absent') return 'ABS';
-  if (grid.mode === 'note') {
+  if (isScored(grid)) {
     if (!Object.keys(evaluation || {}).length) return '';
     const v = r.scaled != null ? r.scaled : r.total;
     return Math.round(v * 100) / 100;
